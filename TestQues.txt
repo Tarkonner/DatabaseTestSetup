@@ -1,0 +1,86 @@
+-- SQL Server 1
+SELECT * FROM salesdb.dbo.customers LIMIT 5;
+
+-- SQL Server 2
+SELECT * FROM hrdb.dbo.employees LIMIT 5;
+
+-- Elasticsearch 1
+SELECT
+    product_id,
+    name,
+    category,
+    price,
+    rating_avg,
+    review_count,
+    in_stock
+FROM es1.default.products
+LIMIT 5;
+
+-- Elasticsearch 2
+SELECT
+    timestamp,
+    level,
+    service,
+    employee_id,
+    message,
+    duration_ms,
+    trace_id
+FROM es2.default.logs
+LIMIT 5;
+
+SELECT
+    e.name        AS employee_name,
+    e.job_title,
+    c.country,
+    o.status      AS order_status,
+    o.total
+FROM hrdb.dbo.employees e
+JOIN salesdb.dbo.customers c ON e.customer_id = c.id
+JOIN salesdb.dbo.orders o    ON c.id = o.customer_id
+ORDER BY e.name;
+
+SELECT
+    p.name,
+    p.price,
+    p.category,
+    e.rating_avg,
+    e.review_count
+FROM salesdb.dbo.products p
+JOIN es1.default.products e ON p.id = e.product_id
+ORDER BY e.rating_avg DESC;
+
+SELECT
+    e.name        AS employee_name,
+    e.job_title,
+    l.service,
+    l.level,
+    l.message
+FROM hrdb.dbo.employees e
+JOIN es2.default.logs l ON e.id = l.employee_id
+ORDER BY e.name;
+
+SELECT
+    c.name        AS customer_name,
+    c.country,
+    p.name        AS product_name,
+    r.rating,
+    r.title       AS review_title
+FROM salesdb.dbo.customers c
+JOIN salesdb.dbo.orders o     ON c.id = o.customer_id
+JOIN salesdb.dbo.order_items oi ON o.id = oi.order_id
+JOIN salesdb.dbo.products p   ON oi.product_id = p.id
+JOIN es1.default.reviews r    ON p.id = r.product_id
+ORDER BY c.name;
+
+SELECT
+    c.name          AS customer_name,
+    c.country,
+    e.name          AS account_manager,
+    e.job_title,
+    SUM(o.total)    AS total_spent
+FROM salesdb.dbo.customers c
+JOIN salesdb.dbo.orders o    ON c.id = o.customer_id
+JOIN hrdb.dbo.employees e    ON c.id = e.customer_id
+WHERE o.status = 'delivered'
+GROUP BY c.name, c.country, e.name, e.job_title
+ORDER BY total_spent DESC;

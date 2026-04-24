@@ -1,0 +1,75 @@
+-- ============================================================
+-- READ-ONLY TESTS — All of these should FAIL with Access Denied
+-- ============================================================
+
+-- SQL Server 1: INSERT
+INSERT INTO salesdb.dbo.customers (name, country)
+VALUES ('Test User', 'Denmark');
+
+-- SQL Server 1: UPDATE
+UPDATE salesdb.dbo.customers
+SET country = 'Germany'
+WHERE name = 'Test User';
+
+-- SQL Server 1: DELETE
+DELETE FROM salesdb.dbo.customers
+WHERE name = 'Test User';
+
+-- SQL Server 1: CREATE TABLE
+CREATE TABLE salesdb.dbo.test_readonly (
+    id   INTEGER,
+    name VARCHAR(100)
+);
+
+-- SQL Server 1: DROP TABLE
+DROP TABLE salesdb.dbo.test_readonly;
+
+-- ============================================================
+
+-- SQL Server 2: INSERT
+INSERT INTO hrdb.dbo.employees (name, job_title)
+VALUES ('Ghost Employee', 'Tester');
+
+-- SQL Server 2: UPDATE
+UPDATE hrdb.dbo.employees
+SET job_title = 'Hacker'
+WHERE name = 'Ghost Employee';
+
+-- SQL Server 2: DELETE
+DELETE FROM hrdb.dbo.employees
+WHERE name = 'Ghost Employee';
+
+-- ============================================================
+
+-- Elasticsearch 1: INSERT
+INSERT INTO es1.default.products (product_id, name, price)
+VALUES ('TEST-001', 'Fake Product', 9.99);
+
+-- Elasticsearch 1: UPDATE
+UPDATE es1.default.products
+SET price = 0.01
+WHERE product_id = 'TEST-001';
+
+-- Elasticsearch 1: DELETE
+DELETE FROM es1.default.products
+WHERE product_id = 'TEST-001';
+
+-- ============================================================
+
+-- Elasticsearch 2: INSERT
+INSERT INTO es2.default.logs (level, service, message)
+VALUES ('ERROR', 'test-service', 'Injected log entry');
+
+-- Elasticsearch 2: DELETE
+DELETE FROM es2.default.logs
+WHERE service = 'test-service';
+
+-- ============================================================
+-- CONFIRM READS STILL WORK — All of these should SUCCEED
+-- ============================================================
+
+-- Quick read from each source
+SELECT * FROM salesdb.dbo.customers LIMIT 1;
+SELECT * FROM hrdb.dbo.employees LIMIT 1;
+SELECT product_id, name, price FROM es1.default.products LIMIT 1;
+SELECT timestamp, level, message FROM es2.default.logs LIMIT 1;

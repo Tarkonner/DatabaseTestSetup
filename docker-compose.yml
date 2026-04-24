@@ -1,0 +1,478 @@
+# =============================================================
+# Trino / Apache Drill test-bed  v3
+#
+# Windows-compatible: no shell-script file mounts.
+# Seeds run inside the main containers via environment + command.
+#
+# Services
+#   mssql-1   – SQL Server 2022, salesdb   (port 1433)
+#   mssql-2   – SQL Server 2022, hrdb      (port 1434)
+#   elastic-1 – Elasticsearch 8            (port 9200)
+#   elastic-2 – Elasticsearch 8            (port 9201)
+#
+# Usage:
+#   docker compose up -d
+#   docker compose logs -f mssql-1-seed mssql-2-seed elastic-1-seed elastic-2-seed
+# =============================================================
+
+services:
+
+  # ── Microsoft SQL Server 1 ──────────────────────────────────
+  mssql-1:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: mssql-1
+    restart: unless-stopped
+    ports:
+      - "11433:1433"
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Test1234!"
+      MSSQL_PID: "Developer"
+    volumes:
+      - mssql1-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Test1234!' -No -Q 'SELECT 1'"]
+      interval: 10s
+      retries: 15
+      start_period: 30s
+
+  mssql-1-seed:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: mssql-1-seed
+    restart: "no"
+    depends_on:
+      mssql-1:
+        condition: service_healthy
+    environment:
+      ACCEPT_EULA: "Y"
+    # SQL passed as an environment variable, written to a temp file inside the container
+    # Avoids any Windows file-mount / line-ending issues with .sh scripts
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        cat > /tmp/seed.sql << 'ENDSQL'
+        USE master;
+        IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = 'salesdb')
+            CREATE DATABASE salesdb;
+        GO
+        USE salesdb;
+        GO
+        CREATE TABLE customers (
+            id         INT PRIMARY KEY IDENTITY(1,1),
+            name       NVARCHAR(100) NOT NULL,
+            email      NVARCHAR(150) NOT NULL UNIQUE,
+            country    NVARCHAR(60),
+            created_at DATETIME2 DEFAULT SYSUTCDATETIME()
+        );
+        CREATE TABLE products (
+            id         INT PRIMARY KEY IDENTITY(1,1),
+            name       NVARCHAR(150) NOT NULL,
+            category   NVARCHAR(60),
+            price      DECIMAL(10,2) NOT NULL,
+            stock      INT DEFAULT 0,
+            created_at DATETIME2 DEFAULT SYSUTCDATETIME()
+        );
+        CREATE TABLE orders (
+            id          INT PRIMARY KEY IDENTITY(1,1),
+            customer_id INT NOT NULL,
+            status      NVARCHAR(20) DEFAULT 'pending',
+            total       DECIMAL(12,2),
+            ordered_at  DATETIME2 DEFAULT SYSUTCDATETIME(),
+            CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers(id)
+        );
+        CREATE TABLE order_items (
+            id         INT PRIMARY KEY IDENTITY(1,1),
+            order_id   INT NOT NULL,
+            product_id INT NOT NULL,
+            qty        INT NOT NULL DEFAULT 1,
+            unit_price DECIMAL(10,2) NOT NULL,
+            CONSTRAINT fk_items_order   FOREIGN KEY (order_id)   REFERENCES orders(id),
+            CONSTRAINT fk_items_product FOREIGN KEY (product_id) REFERENCES products(id)
+        );
+        GO
+        INSERT INTO customers (name,email,country) VALUES
+        ('Alice Andersen','alice@example.dk','Denmark'),
+        ('Bob Bergstrom','bob@example.se','Sweden'),
+        ('Carla Christoph','carla@example.de','Germany'),
+        ('David Dupont','david@example.fr','France'),
+        ('Eva Eriksson','eva@example.no','Norway'),
+        ('Frank Fischer','frank@example.at','Austria'),
+        ('Greta Hansen','greta@example.dk','Denmark'),
+        ('Hans Hoffman','hans@example.ch','Switzerland'),
+        ('Ingrid Iversen','ingrid@example.no','Norway'),
+        ('Jan Jorgensen','jan@example.dk','Denmark');
+        INSERT INTO products (name,category,price,stock) VALUES
+        ('Wireless Keyboard','Electronics',79.99,150),
+        ('USB-C Hub 7-port','Electronics',49.99,300),
+        ('Standing Desk Mat','Office',39.99,80),
+        ('Ergonomic Chair','Furniture',299.00,25),
+        ('4K Webcam','Electronics',119.99,60),
+        ('Noise-Cancelling Headphones','Electronics',199.99,45),
+        ('Mechanical Keyboard','Electronics',149.99,90),
+        ('Monitor Light Bar','Electronics',59.99,120),
+        ('Laptop Stand','Office',34.99,200),
+        ('Cable Management Box','Office',19.99,350);
+        INSERT INTO orders (customer_id,status,total) VALUES
+        (1,'delivered',129.98),(1,'shipped',79.99),(2,'delivered',299.00),
+        (3,'pending',249.98),(4,'delivered',199.99),(5,'cancelled',39.99),
+        (5,'delivered',209.98),(6,'shipped',149.99),(7,'delivered',94.98),
+        (8,'pending',379.98);
+        INSERT INTO order_items (order_id,product_id,qty,unit_price) VALUES
+        (1,1,1,79.99),(1,2,1,49.99),(2,1,1,79.99),(3,4,1,299.00),
+        (4,7,1,149.99),(4,2,2,49.99),(5,6,1,199.99),(6,3,1,39.99),
+        (7,5,1,119.99),(7,8,1,59.99),(8,7,1,149.99),(9,1,1,79.99),
+        (9,3,1,39.99),(10,4,1,299.00),(10,8,1,59.99);
+        GO
+        SELECT 'customers' AS tbl, COUNT(*) AS n FROM customers
+        UNION ALL SELECT 'products', COUNT(*) FROM products
+        UNION ALL SELECT 'orders',   COUNT(*) FROM orders
+        UNION ALL SELECT 'order_items', COUNT(*) FROM order_items;
+        GO
+        ENDSQL
+        echo "Running mssql-1 seed..."
+        /opt/mssql-tools18/bin/sqlcmd -S mssql-1 -U sa -P "Test1234!" -No -i /tmp/seed.sql
+        echo "mssql-1 seed done."
+
+  # ── Microsoft SQL Server 2 ──────────────────────────────────
+  mssql-2:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: mssql-2
+    restart: unless-stopped
+    ports:
+      - "1434:1433"
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Test1234!"
+      MSSQL_PID: "Developer"
+    volumes:
+      - mssql2-data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Test1234!' -No -Q 'SELECT 1'"]
+      interval: 10s
+      retries: 15
+      start_period: 30s
+
+  mssql-2-seed:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: mssql-2-seed
+    restart: "no"
+    depends_on:
+      mssql-2:
+        condition: service_healthy
+    environment:
+      ACCEPT_EULA: "Y"
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        cat > /tmp/seed.sql << 'ENDSQL'
+        USE master;
+        IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = 'hrdb')
+            CREATE DATABASE hrdb;
+        GO
+        USE hrdb;
+        GO
+        CREATE TABLE departments (
+            id       INT PRIMARY KEY IDENTITY(1,1),
+            name     NVARCHAR(100) NOT NULL,
+            location NVARCHAR(100),
+            budget   DECIMAL(14,2)
+        );
+        CREATE TABLE employees (
+            id          INT PRIMARY KEY IDENTITY(1,1),
+            name        NVARCHAR(100) NOT NULL,
+            email       NVARCHAR(150) NOT NULL UNIQUE,
+            dept_id     INT NOT NULL,
+            job_title   NVARCHAR(100),
+            salary      DECIMAL(12,2),
+            hired_at    DATE,
+            customer_id INT NULL,
+            CONSTRAINT fk_emp_dept FOREIGN KEY (dept_id) REFERENCES departments(id)
+        );
+        CREATE TABLE projects (
+            id         INT PRIMARY KEY IDENTITY(1,1),
+            dept_id    INT NOT NULL,
+            name       NVARCHAR(150) NOT NULL,
+            status     NVARCHAR(20) DEFAULT 'active',
+            start_date DATE,
+            end_date   DATE,
+            CONSTRAINT fk_proj_dept FOREIGN KEY (dept_id) REFERENCES departments(id)
+        );
+        CREATE TABLE timesheets (
+            id         INT PRIMARY KEY IDENTITY(1,1),
+            emp_id     INT NOT NULL,
+            project_id INT NOT NULL,
+            work_date  DATE NOT NULL,
+            hours      DECIMAL(4,2) NOT NULL,
+            notes      NVARCHAR(255),
+            CONSTRAINT fk_ts_emp  FOREIGN KEY (emp_id)     REFERENCES employees(id),
+            CONSTRAINT fk_ts_proj FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+        GO
+        INSERT INTO departments (name,location,budget) VALUES
+        ('Engineering','Copenhagen',2500000.00),
+        ('Product','Stockholm',1200000.00),
+        ('Sales','Berlin',900000.00),
+        ('Human Resources','Copenhagen',600000.00),
+        ('Finance','Zurich',1800000.00);
+        INSERT INTO employees (name,email,dept_id,job_title,salary,hired_at,customer_id) VALUES
+        ('Alice Andersen','alice@company.dk',1,'Senior Engineer',85000.00,'2019-03-01',1),
+        ('Bob Bergstrom','bob@company.se',1,'Backend Developer',72000.00,'2020-07-15',2),
+        ('Carla Christoph','carla@company.de',2,'Product Manager',90000.00,'2018-11-20',3),
+        ('David Dupont','david@company.fr',3,'Account Executive',68000.00,'2021-02-08',4),
+        ('Eva Eriksson','eva@company.no',4,'HR Specialist',60000.00,'2020-05-01',5),
+        ('Frank Fischer','frank@company.at',5,'Financial Analyst',78000.00,'2017-09-10',6),
+        ('Greta Hansen','greta@company.dk',1,'DevOps Engineer',80000.00,'2022-01-03',7),
+        ('Hans Hoffman','hans@company.ch',5,'Controller',95000.00,'2016-06-22',8),
+        ('Ingrid Iversen','ingrid@company.no',2,'UX Designer',70000.00,'2021-09-14',9),
+        ('Jan Jorgensen','jan@company.dk',3,'Sales Manager',88000.00,'2015-04-30',10);
+        INSERT INTO projects (dept_id,name,status,start_date,end_date) VALUES
+        (1,'Platform Rewrite v3','active','2024-01-01','2024-12-31'),
+        (1,'API Gateway Migration','completed','2023-01-01','2023-09-30'),
+        (2,'Mobile App 2.0','active','2024-03-01','2024-11-30'),
+        (3,'DACH Expansion','active','2024-02-01',NULL),
+        (4,'Onboarding Revamp','on-hold','2024-04-01',NULL),
+        (5,'Budget Automation','active','2024-01-15','2024-10-31');
+        INSERT INTO timesheets (emp_id,project_id,work_date,hours,notes) VALUES
+        (1,1,'2024-11-04',7.5,'Refactored auth module'),
+        (1,1,'2024-11-05',8.0,'PR review + CI fixes'),
+        (2,1,'2024-11-04',6.0,'Database query optimisation'),
+        (2,2,'2024-11-05',2.0,'Final docs for completed project'),
+        (3,3,'2024-11-04',8.0,'Sprint planning session'),
+        (4,4,'2024-11-04',7.0,'Prospect calls DE region'),
+        (5,5,'2024-11-05',4.0,'Redesign onboarding deck'),
+        (6,6,'2024-11-04',8.0,'Automation script QA'),
+        (7,1,'2024-11-04',7.0,'Kubernetes cluster upgrade'),
+        (8,6,'2024-11-05',5.5,'Forecast model review'),
+        (9,3,'2024-11-04',8.0,'Wireframes for new dashboard'),
+        (10,4,'2024-11-05',6.5,'CRM pipeline update');
+        GO
+        SELECT 'departments' AS tbl, COUNT(*) AS n FROM departments
+        UNION ALL SELECT 'employees',  COUNT(*) FROM employees
+        UNION ALL SELECT 'projects',   COUNT(*) FROM projects
+        UNION ALL SELECT 'timesheets', COUNT(*) FROM timesheets;
+        GO
+        ENDSQL
+        echo "Running mssql-2 seed..."
+        /opt/mssql-tools18/bin/sqlcmd -S mssql-2 -U sa -P "Test1234!" -No -i /tmp/seed.sql
+        echo "mssql-2 seed done."
+
+  # ── Elasticsearch 1 ─────────────────────────────────────────
+  elastic-1:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
+    container_name: elastic-1
+    restart: unless-stopped
+    ports:
+      - "9200:9200"
+    environment:
+      - node.name=elastic-1
+      - cluster.name=es-cluster-1
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    volumes:
+      - elastic1-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s'"]
+      interval: 10s
+      retries: 12
+      start_period: 40s
+
+  elastic-1-seed:
+    image: curlimages/curl:latest
+    container_name: elastic-1-seed
+    restart: "no"
+    depends_on:
+      elastic-1:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        ES=http://elastic-1:9200
+        echo "Seeding elastic-1..."
+
+        curl -sf -X PUT "$ES/categories" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"id":{"type":"integer"},"name":{"type":"keyword"},"description":{"type":"text"},"parent_id":{"type":"integer"}}}}'
+        curl -sf -X POST "$ES/categories/_bulk" -H 'Content-Type: application/json' -d '
+        {"index":{"_id":"1"}}
+        {"id":1,"name":"Electronics","description":"Electronic devices and accessories","parent_id":null}
+        {"index":{"_id":"2"}}
+        {"id":2,"name":"Office","description":"Office supplies and ergonomic equipment","parent_id":null}
+        {"index":{"_id":"3"}}
+        {"id":3,"name":"Furniture","description":"Desks chairs and storage","parent_id":null}
+        {"index":{"_id":"4"}}
+        {"id":4,"name":"Audio","description":"Headphones speakers and microphones","parent_id":1}
+        {"index":{"_id":"5"}}
+        {"id":5,"name":"Input Devices","description":"Keyboards mice and pointing devices","parent_id":1}
+        '
+
+        curl -sf -X PUT "$ES/products" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"product_id":{"type":"integer"},"name":{"type":"text","fields":{"raw":{"type":"keyword"}}},"category_id":{"type":"integer"},"category":{"type":"keyword"},"tags":{"type":"keyword"},"description":{"type":"text"},"price":{"type":"double"},"rating_avg":{"type":"float"},"review_count":{"type":"integer"},"in_stock":{"type":"boolean"}}}}'
+        curl -sf -X POST "$ES/products/_bulk" -H 'Content-Type: application/json' -d '
+        {"index":{"_id":"1"}}
+        {"product_id":1,"name":"Wireless Keyboard","category":"Electronics","category_id":5,"tags":["keyboard","wireless"],"description":"Slim wireless keyboard with 2.4GHz dongle.","price":79.99,"rating_avg":4.5,"review_count":38,"in_stock":true}
+        {"index":{"_id":"2"}}
+        {"product_id":2,"name":"USB-C Hub 7-port","category":"Electronics","category_id":1,"tags":["hub","usb-c"],"description":"7-in-1 USB-C hub with HDMI 4K.","price":49.99,"rating_avg":4.3,"review_count":61,"in_stock":true}
+        {"index":{"_id":"3"}}
+        {"product_id":3,"name":"Standing Desk Mat","category":"Office","category_id":2,"tags":["mat","ergonomic"],"description":"Anti-fatigue mat with bevelled edges.","price":39.99,"rating_avg":4.7,"review_count":22,"in_stock":true}
+        {"index":{"_id":"4"}}
+        {"product_id":4,"name":"Ergonomic Chair","category":"Furniture","category_id":3,"tags":["chair","ergonomic"],"description":"Fully adjustable mesh chair with lumbar support.","price":299.00,"rating_avg":4.8,"review_count":14,"in_stock":true}
+        {"index":{"_id":"5"}}
+        {"product_id":5,"name":"4K Webcam","category":"Electronics","category_id":1,"tags":["webcam","4k"],"description":"4K 30fps webcam with auto-focus.","price":119.99,"rating_avg":4.4,"review_count":29,"in_stock":true}
+        {"index":{"_id":"6"}}
+        {"product_id":6,"name":"Noise-Cancelling Headphones","category":"Electronics","category_id":4,"tags":["headphones","anc"],"description":"Over-ear ANC headphones 30h battery.","price":199.99,"rating_avg":4.6,"review_count":55,"in_stock":true}
+        {"index":{"_id":"7"}}
+        {"product_id":7,"name":"Mechanical Keyboard","category":"Electronics","category_id":5,"tags":["keyboard","mechanical"],"description":"TKL mechanical keyboard Cherry MX Blue.","price":149.99,"rating_avg":4.7,"review_count":43,"in_stock":true}
+        {"index":{"_id":"8"}}
+        {"product_id":8,"name":"Monitor Light Bar","category":"Electronics","category_id":1,"tags":["lighting","monitor"],"description":"Clip-on LED light bar adjustable colour temp.","price":59.99,"rating_avg":4.5,"review_count":31,"in_stock":true}
+        {"index":{"_id":"9"}}
+        {"product_id":9,"name":"Laptop Stand","category":"Office","category_id":2,"tags":["stand","laptop"],"description":"Aluminium adjustable laptop stand.","price":34.99,"rating_avg":4.6,"review_count":18,"in_stock":true}
+        {"index":{"_id":"10"}}
+        {"product_id":10,"name":"Cable Management Box","category":"Office","category_id":2,"tags":["cable","organiser"],"description":"Lidded cable management box.","price":19.99,"rating_avg":4.2,"review_count":12,"in_stock":true}
+        '
+
+        curl -sf -X PUT "$ES/reviews" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"product_id":{"type":"integer"},"customer_id":{"type":"integer"},"rating":{"type":"integer"},"title":{"type":"text"},"body":{"type":"text"},"helpful_votes":{"type":"integer"},"reviewed_at":{"type":"date"}}}}'
+        curl -sf -X POST "$ES/reviews/_bulk" -H 'Content-Type: application/json' -d '
+        {"index":{}}
+        {"product_id":1,"customer_id":1,"rating":5,"title":"Great everyday keyboard","body":"Typing feel is excellent battery life lives up to claims.","helpful_votes":12,"reviewed_at":"2024-09-01"}
+        {"index":{}}
+        {"product_id":1,"customer_id":3,"rating":4,"title":"Solid but RGB would be nice","body":"Performs well. Missing backlight at that price.","helpful_votes":5,"reviewed_at":"2024-10-10"}
+        {"index":{}}
+        {"product_id":2,"customer_id":2,"rating":4,"title":"Great hub small caveat","body":"HDMI output works perfectly. USB-A speeds top out at 400 MB/s.","helpful_votes":18,"reviewed_at":"2024-08-20"}
+        {"index":{}}
+        {"product_id":4,"customer_id":2,"rating":5,"title":"Worth every krone","body":"Assembly took 30 min but the result is outstanding.","helpful_votes":24,"reviewed_at":"2024-07-15"}
+        {"index":{}}
+        {"product_id":6,"customer_id":4,"rating":5,"title":"Best headphones I have owned","body":"ANC blocks open-plan office noise completely.","helpful_votes":31,"reviewed_at":"2024-09-25"}
+        {"index":{}}
+        {"product_id":7,"customer_id":3,"rating":5,"title":"Satisfying to type on","body":"Blue switches are loud but the feel is addictive.","helpful_votes":19,"reviewed_at":"2024-10-01"}
+        {"index":{}}
+        {"product_id":5,"customer_id":5,"rating":4,"title":"Sharp image software average","body":"4K quality is excellent. The companion app crashes occasionally.","helpful_votes":9,"reviewed_at":"2024-08-05"}
+        {"index":{}}
+        {"product_id":3,"customer_id":6,"rating":5,"title":"Legs feel much better","body":"Standing 4h per day now. Mat keeps its shape after 3 months.","helpful_votes":14,"reviewed_at":"2024-11-01"}
+        {"index":{}}
+        {"product_id":8,"customer_id":7,"rating":4,"title":"Elegant addition to the desk","body":"Even illumination no flicker. Cable could be longer.","helpful_votes":7,"reviewed_at":"2024-09-18"}
+        {"index":{}}
+        {"product_id":9,"customer_id":8,"rating":5,"title":"Exactly what I needed","body":"Solid aluminium no wobble. My posture improved immediately.","helpful_votes":11,"reviewed_at":"2024-10-20"}
+        '
+
+        echo "elastic-1 seed done."
+        curl -s "$ES/_cat/indices?v&h=index,docs.count"
+
+  # ── Elasticsearch 2 ─────────────────────────────────────────
+  elastic-2:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
+    container_name: elastic-2
+    restart: unless-stopped
+    ports:
+      - "9201:9200"
+      - "9301:9300"
+    environment:
+      - node.name=elastic-2
+      - cluster.name=es-cluster-2
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    volumes:
+      - elastic2-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s'"]
+      interval: 10s
+      retries: 12
+      start_period: 40s
+
+  elastic-2-seed:
+    image: curlimages/curl:latest
+    container_name: elastic-2-seed
+    restart: "no"
+    depends_on:
+      elastic-2:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        ES=http://elastic-2:9200
+        echo "Seeding elastic-2..."
+
+        curl -sf -X PUT "$ES/logs" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"level":{"type":"keyword"},"service":{"type":"keyword"},"employee_id":{"type":"integer"},"message":{"type":"text"},"duration_ms":{"type":"integer"},"trace_id":{"type":"keyword"}}}}'
+        curl -sf -X POST "$ES/logs/_bulk" -H 'Content-Type: application/json' -d '
+        {"index":{}}
+        {"timestamp":"2024-11-04T08:01:00Z","level":"INFO","service":"auth-service","employee_id":1,"message":"User login successful","duration_ms":45,"trace_id":"a1b2c3d4"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T09:15:00Z","level":"INFO","service":"api-gateway","employee_id":2,"message":"GET /products returned 200","duration_ms":120,"trace_id":"b2c3d4e5"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T09:30:00Z","level":"WARN","service":"api-gateway","employee_id":2,"message":"Rate limit threshold at 80%","duration_ms":5,"trace_id":"c3d4e5f6"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T10:00:00Z","level":"ERROR","service":"order-service","employee_id":3,"message":"Payment gateway timeout after 30s","duration_ms":30000,"trace_id":"d4e5f6a1"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T10:45:00Z","level":"INFO","service":"order-service","employee_id":3,"message":"Order 1042 status updated to shipped","duration_ms":88,"trace_id":"e5f6a1b2"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T11:20:00Z","level":"DEBUG","service":"search-service","employee_id":4,"message":"Full-text query executed 34 hits","duration_ms":62,"trace_id":"f6a1b2c3"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T12:05:00Z","level":"INFO","service":"auth-service","employee_id":5,"message":"Password reset email sent","duration_ms":310,"trace_id":"a1b2c3e7"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T13:00:00Z","level":"INFO","service":"report-service","employee_id":6,"message":"Monthly finance report generated","duration_ms":1850,"trace_id":"b2c3d4f8"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T14:30:00Z","level":"WARN","service":"deploy-service","employee_id":7,"message":"Kubernetes pod restart detected","duration_ms":200,"trace_id":"c3d4e5a9"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T15:10:00Z","level":"ERROR","service":"data-pipeline","employee_id":8,"message":"ETL job failed null value in non-nullable column","duration_ms":4400,"trace_id":"d4e5f6b0"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T15:50:00Z","level":"INFO","service":"design-service","employee_id":9,"message":"Asset bundle uploaded to CDN","duration_ms":720,"trace_id":"e5f6a1c1"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T16:40:00Z","level":"INFO","service":"crm-service","employee_id":10,"message":"Lead converted to opportunity","duration_ms":135,"trace_id":"f6a1b2d2"}
+        '
+
+        curl -sf -X PUT "$ES/events" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"event_type":{"type":"keyword"},"customer_id":{"type":"integer"},"session_id":{"type":"keyword"},"product_id":{"type":"integer"},"page":{"type":"keyword"}}}}'
+        curl -sf -X POST "$ES/events/_bulk" -H 'Content-Type: application/json' -d '
+        {"index":{}}
+        {"timestamp":"2024-11-04T07:45:00Z","event_type":"page_view","customer_id":1,"session_id":"sess-001","product_id":null,"page":"/home"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T07:46:10Z","event_type":"product_view","customer_id":1,"session_id":"sess-001","product_id":1,"page":"/products/1"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T07:47:30Z","event_type":"add_to_cart","customer_id":1,"session_id":"sess-001","product_id":1,"page":"/products/1"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T07:50:00Z","event_type":"purchase","customer_id":1,"session_id":"sess-001","product_id":1,"page":"/checkout"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T09:12:00Z","event_type":"page_view","customer_id":2,"session_id":"sess-002","product_id":null,"page":"/home"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T09:13:45Z","event_type":"product_view","customer_id":2,"session_id":"sess-002","product_id":4,"page":"/products/4"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T09:16:00Z","event_type":"purchase","customer_id":2,"session_id":"sess-002","product_id":4,"page":"/checkout"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T11:05:00Z","event_type":"search","customer_id":3,"session_id":"sess-003","product_id":null,"page":"/search"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T11:07:20Z","event_type":"product_view","customer_id":3,"session_id":"sess-003","product_id":7,"page":"/products/7"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T11:09:00Z","event_type":"add_to_cart","customer_id":3,"session_id":"sess-003","product_id":7,"page":"/products/7"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T11:11:30Z","event_type":"purchase","customer_id":3,"session_id":"sess-003","product_id":7,"page":"/checkout"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T14:00:00Z","event_type":"product_view","customer_id":4,"session_id":"sess-004","product_id":6,"page":"/products/6"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T14:02:45Z","event_type":"purchase","customer_id":4,"session_id":"sess-004","product_id":6,"page":"/checkout"}
+        '
+
+        curl -sf -X PUT "$ES/metrics" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"service":{"type":"keyword"},"metric":{"type":"keyword"},"value":{"type":"double"},"unit":{"type":"keyword"}}}}'
+        curl -sf -X POST "$ES/metrics/_bulk" -H 'Content-Type: application/json' -d '
+        {"index":{}}
+        {"timestamp":"2024-11-04T08:00:00Z","service":"api-gateway","metric":"requests_per_min","value":420,"unit":"rpm"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T08:00:00Z","service":"api-gateway","metric":"error_rate","value":0.8,"unit":"percent"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T09:00:00Z","service":"api-gateway","metric":"requests_per_min","value":680,"unit":"rpm"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T10:00:00Z","service":"order-service","metric":"avg_latency_ms","value":185,"unit":"ms"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T10:00:00Z","service":"order-service","metric":"orders_per_hour","value":34,"unit":"count"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T11:00:00Z","service":"search-service","metric":"queries_per_min","value":95,"unit":"qpm"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T12:00:00Z","service":"auth-service","metric":"logins_per_hour","value":210,"unit":"count"}
+        {"index":{}}
+        {"timestamp":"2024-11-04T13:00:00Z","service":"report-service","metric":"reports_generated","value":5,"unit":"count"}
+        '
+
+        echo "elastic-2 seed done."
+        curl -s "$ES/_cat/indices?v&h=index,docs.count"
+
+volumes:
+  mssql1-data:
+  mssql2-data:
+  elastic1-data:
+  elastic2-data:
