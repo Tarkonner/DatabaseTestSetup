@@ -1,11 +1,13 @@
 # =============================================================
-# Trino / Apache Drill test-bed  v3
+# Trino / Apache Drill test-bed  v4
 #
 # Windows-compatible: no shell-script file mounts.
 # Seeds run inside the main containers via environment + command.
+# v4 fixes: seed containers now exit cleanly (init: true, explicit
+# exit 0, || exit 1 guards) so the stack never hangs.
 #
 # Services
-#   mssql-1   – SQL Server 2022, salesdb   (port 1433)
+#   mssql-1   – SQL Server 2022, salesdb   (port 11433)
 #   mssql-2   – SQL Server 2022, hrdb      (port 1434)
 #   elastic-1 – Elasticsearch 8            (port 9200)
 #   elastic-2 – Elasticsearch 8            (port 9201)
@@ -40,16 +42,16 @@ services:
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: mssql-1-seed
     restart: "no"
+    init: true                        # reaps zombie processes, guarantees clean exit
     depends_on:
       mssql-1:
         condition: service_healthy
     environment:
       ACCEPT_EULA: "Y"
-    # SQL passed as an environment variable, written to a temp file inside the container
-    # Avoids any Windows file-mount / line-ending issues with .sh scripts
     entrypoint: ["/bin/bash", "-c"]
     command:
       - |
+        set -e
         cat > /tmp/seed.sql << 'ENDSQL'
         USE master;
         IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = 'salesdb')
@@ -57,81 +59,84 @@ services:
         GO
         USE salesdb;
         GO
-        CREATE TABLE customers (
-            id         INT PRIMARY KEY IDENTITY(1,1),
-            name       NVARCHAR(100) NOT NULL,
-            email      NVARCHAR(150) NOT NULL UNIQUE,
-            country    NVARCHAR(60),
-            created_at DATETIME2 DEFAULT SYSUTCDATETIME()
-        );
-        CREATE TABLE products (
-            id         INT PRIMARY KEY IDENTITY(1,1),
-            name       NVARCHAR(150) NOT NULL,
-            category   NVARCHAR(60),
-            price      DECIMAL(10,2) NOT NULL,
-            stock      INT DEFAULT 0,
-            created_at DATETIME2 DEFAULT SYSUTCDATETIME()
-        );
-        CREATE TABLE orders (
-            id          INT PRIMARY KEY IDENTITY(1,1),
-            customer_id INT NOT NULL,
-            status      NVARCHAR(20) DEFAULT 'pending',
-            total       DECIMAL(12,2),
-            ordered_at  DATETIME2 DEFAULT SYSUTCDATETIME(),
-            CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers(id)
-        );
-        CREATE TABLE order_items (
-            id         INT PRIMARY KEY IDENTITY(1,1),
-            order_id   INT NOT NULL,
-            product_id INT NOT NULL,
-            qty        INT NOT NULL DEFAULT 1,
-            unit_price DECIMAL(10,2) NOT NULL,
-            CONSTRAINT fk_items_order   FOREIGN KEY (order_id)   REFERENCES orders(id),
-            CONSTRAINT fk_items_product FOREIGN KEY (product_id) REFERENCES products(id)
-        );
-        GO
-        INSERT INTO customers (name,email,country) VALUES
-        ('Alice Andersen','alice@example.dk','Denmark'),
-        ('Bob Bergstrom','bob@example.se','Sweden'),
-        ('Carla Christoph','carla@example.de','Germany'),
-        ('David Dupont','david@example.fr','France'),
-        ('Eva Eriksson','eva@example.no','Norway'),
-        ('Frank Fischer','frank@example.at','Austria'),
-        ('Greta Hansen','greta@example.dk','Denmark'),
-        ('Hans Hoffman','hans@example.ch','Switzerland'),
-        ('Ingrid Iversen','ingrid@example.no','Norway'),
-        ('Jan Jorgensen','jan@example.dk','Denmark');
-        INSERT INTO products (name,category,price,stock) VALUES
-        ('Wireless Keyboard','Electronics',79.99,150),
-        ('USB-C Hub 7-port','Electronics',49.99,300),
-        ('Standing Desk Mat','Office',39.99,80),
-        ('Ergonomic Chair','Furniture',299.00,25),
-        ('4K Webcam','Electronics',119.99,60),
-        ('Noise-Cancelling Headphones','Electronics',199.99,45),
-        ('Mechanical Keyboard','Electronics',149.99,90),
-        ('Monitor Light Bar','Electronics',59.99,120),
-        ('Laptop Stand','Office',34.99,200),
-        ('Cable Management Box','Office',19.99,350);
-        INSERT INTO orders (customer_id,status,total) VALUES
-        (1,'delivered',129.98),(1,'shipped',79.99),(2,'delivered',299.00),
-        (3,'pending',249.98),(4,'delivered',199.99),(5,'cancelled',39.99),
-        (5,'delivered',209.98),(6,'shipped',149.99),(7,'delivered',94.98),
-        (8,'pending',379.98);
-        INSERT INTO order_items (order_id,product_id,qty,unit_price) VALUES
-        (1,1,1,79.99),(1,2,1,49.99),(2,1,1,79.99),(3,4,1,299.00),
-        (4,7,1,149.99),(4,2,2,49.99),(5,6,1,199.99),(6,3,1,39.99),
-        (7,5,1,119.99),(7,8,1,59.99),(8,7,1,149.99),(9,1,1,79.99),
-        (9,3,1,39.99),(10,4,1,299.00),(10,8,1,59.99);
+        IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'customers')
+        BEGIN
+          CREATE TABLE customers (
+              id         INT PRIMARY KEY IDENTITY(1,1),
+              name       NVARCHAR(100) NOT NULL,
+              email      NVARCHAR(150) NOT NULL UNIQUE,
+              country    NVARCHAR(60),
+              created_at DATETIME2 DEFAULT SYSUTCDATETIME()
+          );
+          CREATE TABLE products (
+              id         INT PRIMARY KEY IDENTITY(1,1),
+              name       NVARCHAR(150) NOT NULL,
+              category   NVARCHAR(60),
+              price      DECIMAL(10,2) NOT NULL,
+              stock      INT DEFAULT 0,
+              created_at DATETIME2 DEFAULT SYSUTCDATETIME()
+          );
+          CREATE TABLE orders (
+              id          INT PRIMARY KEY IDENTITY(1,1),
+              customer_id INT NOT NULL,
+              status      NVARCHAR(20) DEFAULT 'pending',
+              total       DECIMAL(12,2),
+              ordered_at  DATETIME2 DEFAULT SYSUTCDATETIME(),
+              CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers(id)
+          );
+          CREATE TABLE order_items (
+              id         INT PRIMARY KEY IDENTITY(1,1),
+              order_id   INT NOT NULL,
+              product_id INT NOT NULL,
+              qty        INT NOT NULL DEFAULT 1,
+              unit_price DECIMAL(10,2) NOT NULL,
+              CONSTRAINT fk_items_order   FOREIGN KEY (order_id)   REFERENCES orders(id),
+              CONSTRAINT fk_items_product FOREIGN KEY (product_id) REFERENCES products(id)
+          );
+          INSERT INTO customers (name,email,country) VALUES
+          ('Alice Andersen','alice@example.dk','Denmark'),
+          ('Bob Bergstrom','bob@example.se','Sweden'),
+          ('Carla Christoph','carla@example.de','Germany'),
+          ('David Dupont','david@example.fr','France'),
+          ('Eva Eriksson','eva@example.no','Norway'),
+          ('Frank Fischer','frank@example.at','Austria'),
+          ('Greta Hansen','greta@example.dk','Denmark'),
+          ('Hans Hoffman','hans@example.ch','Switzerland'),
+          ('Ingrid Iversen','ingrid@example.no','Norway'),
+          ('Jan Jorgensen','jan@example.dk','Denmark');
+          INSERT INTO products (name,category,price,stock) VALUES
+          ('Wireless Keyboard','Electronics',79.99,150),
+          ('USB-C Hub 7-port','Electronics',49.99,300),
+          ('Standing Desk Mat','Office',39.99,80),
+          ('Ergonomic Chair','Furniture',299.00,25),
+          ('4K Webcam','Electronics',119.99,60),
+          ('Noise-Cancelling Headphones','Electronics',199.99,45),
+          ('Mechanical Keyboard','Electronics',149.99,90),
+          ('Monitor Light Bar','Electronics',59.99,120),
+          ('Laptop Stand','Office',34.99,200),
+          ('Cable Management Box','Office',19.99,350);
+          INSERT INTO orders (customer_id,status,total) VALUES
+          (1,'delivered',129.98),(1,'shipped',79.99),(2,'delivered',299.00),
+          (3,'pending',249.98),(4,'delivered',199.99),(5,'cancelled',39.99),
+          (5,'delivered',209.98),(6,'shipped',149.99),(7,'delivered',94.98),
+          (8,'pending',379.98);
+          INSERT INTO order_items (order_id,product_id,qty,unit_price) VALUES
+          (1,1,1,79.99),(1,2,1,49.99),(2,1,1,79.99),(3,4,1,299.00),
+          (4,7,1,149.99),(4,2,2,49.99),(5,6,1,199.99),(6,3,1,39.99),
+          (7,5,1,119.99),(7,8,1,59.99),(8,7,1,149.99),(9,1,1,79.99),
+          (9,3,1,39.99),(10,4,1,299.00),(10,8,1,59.99);
+        END
         GO
         SELECT 'customers' AS tbl, COUNT(*) AS n FROM customers
-        UNION ALL SELECT 'products', COUNT(*) FROM products
-        UNION ALL SELECT 'orders',   COUNT(*) FROM orders
+        UNION ALL SELECT 'products',    COUNT(*) FROM products
+        UNION ALL SELECT 'orders',      COUNT(*) FROM orders
         UNION ALL SELECT 'order_items', COUNT(*) FROM order_items;
         GO
         ENDSQL
         echo "Running mssql-1 seed..."
-        /opt/mssql-tools18/bin/sqlcmd -S mssql-1 -U sa -P "Test1234!" -No -i /tmp/seed.sql
+        /opt/mssql-tools18/bin/sqlcmd -S mssql-1 -U sa -P "Test1234!" -No -i /tmp/seed.sql || exit 1
         echo "mssql-1 seed done."
+        exit 0
 
   # ── Microsoft SQL Server 2 ──────────────────────────────────
   mssql-2:
@@ -156,6 +161,7 @@ services:
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: mssql-2-seed
     restart: "no"
+    init: true
     depends_on:
       mssql-2:
         condition: service_healthy
@@ -164,6 +170,7 @@ services:
     entrypoint: ["/bin/bash", "-c"]
     command:
       - |
+        set -e
         cat > /tmp/seed.sql << 'ENDSQL'
         USE master;
         IF NOT EXISTS (SELECT name FROM sys.databases WHERE name = 'hrdb')
@@ -171,80 +178,82 @@ services:
         GO
         USE hrdb;
         GO
-        CREATE TABLE departments (
-            id       INT PRIMARY KEY IDENTITY(1,1),
-            name     NVARCHAR(100) NOT NULL,
-            location NVARCHAR(100),
-            budget   DECIMAL(14,2)
-        );
-        CREATE TABLE employees (
-            id          INT PRIMARY KEY IDENTITY(1,1),
-            name        NVARCHAR(100) NOT NULL,
-            email       NVARCHAR(150) NOT NULL UNIQUE,
-            dept_id     INT NOT NULL,
-            job_title   NVARCHAR(100),
-            salary      DECIMAL(12,2),
-            hired_at    DATE,
-            customer_id INT NULL,
-            CONSTRAINT fk_emp_dept FOREIGN KEY (dept_id) REFERENCES departments(id)
-        );
-        CREATE TABLE projects (
-            id         INT PRIMARY KEY IDENTITY(1,1),
-            dept_id    INT NOT NULL,
-            name       NVARCHAR(150) NOT NULL,
-            status     NVARCHAR(20) DEFAULT 'active',
-            start_date DATE,
-            end_date   DATE,
-            CONSTRAINT fk_proj_dept FOREIGN KEY (dept_id) REFERENCES departments(id)
-        );
-        CREATE TABLE timesheets (
-            id         INT PRIMARY KEY IDENTITY(1,1),
-            emp_id     INT NOT NULL,
-            project_id INT NOT NULL,
-            work_date  DATE NOT NULL,
-            hours      DECIMAL(4,2) NOT NULL,
-            notes      NVARCHAR(255),
-            CONSTRAINT fk_ts_emp  FOREIGN KEY (emp_id)     REFERENCES employees(id),
-            CONSTRAINT fk_ts_proj FOREIGN KEY (project_id) REFERENCES projects(id)
-        );
-        GO
-        INSERT INTO departments (name,location,budget) VALUES
-        ('Engineering','Copenhagen',2500000.00),
-        ('Product','Stockholm',1200000.00),
-        ('Sales','Berlin',900000.00),
-        ('Human Resources','Copenhagen',600000.00),
-        ('Finance','Zurich',1800000.00);
-        INSERT INTO employees (name,email,dept_id,job_title,salary,hired_at,customer_id) VALUES
-        ('Alice Andersen','alice@company.dk',1,'Senior Engineer',85000.00,'2019-03-01',1),
-        ('Bob Bergstrom','bob@company.se',1,'Backend Developer',72000.00,'2020-07-15',2),
-        ('Carla Christoph','carla@company.de',2,'Product Manager',90000.00,'2018-11-20',3),
-        ('David Dupont','david@company.fr',3,'Account Executive',68000.00,'2021-02-08',4),
-        ('Eva Eriksson','eva@company.no',4,'HR Specialist',60000.00,'2020-05-01',5),
-        ('Frank Fischer','frank@company.at',5,'Financial Analyst',78000.00,'2017-09-10',6),
-        ('Greta Hansen','greta@company.dk',1,'DevOps Engineer',80000.00,'2022-01-03',7),
-        ('Hans Hoffman','hans@company.ch',5,'Controller',95000.00,'2016-06-22',8),
-        ('Ingrid Iversen','ingrid@company.no',2,'UX Designer',70000.00,'2021-09-14',9),
-        ('Jan Jorgensen','jan@company.dk',3,'Sales Manager',88000.00,'2015-04-30',10);
-        INSERT INTO projects (dept_id,name,status,start_date,end_date) VALUES
-        (1,'Platform Rewrite v3','active','2024-01-01','2024-12-31'),
-        (1,'API Gateway Migration','completed','2023-01-01','2023-09-30'),
-        (2,'Mobile App 2.0','active','2024-03-01','2024-11-30'),
-        (3,'DACH Expansion','active','2024-02-01',NULL),
-        (4,'Onboarding Revamp','on-hold','2024-04-01',NULL),
-        (5,'Budget Automation','active','2024-01-15','2024-10-31');
-        INSERT INTO timesheets (emp_id,project_id,work_date,hours,notes) VALUES
-        (1,1,'2024-11-04',7.5,'Refactored auth module'),
-        (1,1,'2024-11-05',8.0,'PR review + CI fixes'),
-        (2,1,'2024-11-04',6.0,'Database query optimisation'),
-        (2,2,'2024-11-05',2.0,'Final docs for completed project'),
-        (3,3,'2024-11-04',8.0,'Sprint planning session'),
-        (4,4,'2024-11-04',7.0,'Prospect calls DE region'),
-        (5,5,'2024-11-05',4.0,'Redesign onboarding deck'),
-        (6,6,'2024-11-04',8.0,'Automation script QA'),
-        (7,1,'2024-11-04',7.0,'Kubernetes cluster upgrade'),
-        (8,6,'2024-11-05',5.5,'Forecast model review'),
-        (9,3,'2024-11-04',8.0,'Wireframes for new dashboard'),
-        (10,4,'2024-11-05',6.5,'CRM pipeline update');
+        IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'departments')
+        BEGIN
+          CREATE TABLE departments (
+              id       INT PRIMARY KEY IDENTITY(1,1),
+              name     NVARCHAR(100) NOT NULL,
+              location NVARCHAR(100),
+              budget   DECIMAL(14,2)
+          );
+          CREATE TABLE employees (
+              id          INT PRIMARY KEY IDENTITY(1,1),
+              name        NVARCHAR(100) NOT NULL,
+              email       NVARCHAR(150) NOT NULL UNIQUE,
+              dept_id     INT NOT NULL,
+              job_title   NVARCHAR(100),
+              salary      DECIMAL(12,2),
+              hired_at    DATE,
+              customer_id INT NULL,
+              CONSTRAINT fk_emp_dept FOREIGN KEY (dept_id) REFERENCES departments(id)
+          );
+          CREATE TABLE projects (
+              id         INT PRIMARY KEY IDENTITY(1,1),
+              dept_id    INT NOT NULL,
+              name       NVARCHAR(150) NOT NULL,
+              status     NVARCHAR(20) DEFAULT 'active',
+              start_date DATE,
+              end_date   DATE,
+              CONSTRAINT fk_proj_dept FOREIGN KEY (dept_id) REFERENCES departments(id)
+          );
+          CREATE TABLE timesheets (
+              id         INT PRIMARY KEY IDENTITY(1,1),
+              emp_id     INT NOT NULL,
+              project_id INT NOT NULL,
+              work_date  DATE NOT NULL,
+              hours      DECIMAL(4,2) NOT NULL,
+              notes      NVARCHAR(255),
+              CONSTRAINT fk_ts_emp  FOREIGN KEY (emp_id)     REFERENCES employees(id),
+              CONSTRAINT fk_ts_proj FOREIGN KEY (project_id) REFERENCES projects(id)
+          );
+          INSERT INTO departments (name,location,budget) VALUES
+          ('Engineering','Copenhagen',2500000.00),
+          ('Product','Stockholm',1200000.00),
+          ('Sales','Berlin',900000.00),
+          ('Human Resources','Copenhagen',600000.00),
+          ('Finance','Zurich',1800000.00);
+          INSERT INTO employees (name,email,dept_id,job_title,salary,hired_at,customer_id) VALUES
+          ('Alice Andersen','alice@company.dk',1,'Senior Engineer',85000.00,'2019-03-01',1),
+          ('Bob Bergstrom','bob@company.se',1,'Backend Developer',72000.00,'2020-07-15',2),
+          ('Carla Christoph','carla@company.de',2,'Product Manager',90000.00,'2018-11-20',3),
+          ('David Dupont','david@company.fr',3,'Account Executive',68000.00,'2021-02-08',4),
+          ('Eva Eriksson','eva@company.no',4,'HR Specialist',60000.00,'2020-05-01',5),
+          ('Frank Fischer','frank@company.at',5,'Financial Analyst',78000.00,'2017-09-10',6),
+          ('Greta Hansen','greta@company.dk',1,'DevOps Engineer',80000.00,'2022-01-03',7),
+          ('Hans Hoffman','hans@company.ch',5,'Controller',95000.00,'2016-06-22',8),
+          ('Ingrid Iversen','ingrid@company.no',2,'UX Designer',70000.00,'2021-09-14',9),
+          ('Jan Jorgensen','jan@company.dk',3,'Sales Manager',88000.00,'2015-04-30',10);
+          INSERT INTO projects (dept_id,name,status,start_date,end_date) VALUES
+          (1,'Platform Rewrite v3','active','2024-01-01','2024-12-31'),
+          (1,'API Gateway Migration','completed','2023-01-01','2023-09-30'),
+          (2,'Mobile App 2.0','active','2024-03-01','2024-11-30'),
+          (3,'DACH Expansion','active','2024-02-01',NULL),
+          (4,'Onboarding Revamp','on-hold','2024-04-01',NULL),
+          (5,'Budget Automation','active','2024-01-15','2024-10-31');
+          INSERT INTO timesheets (emp_id,project_id,work_date,hours,notes) VALUES
+          (1,1,'2024-11-04',7.5,'Refactored auth module'),
+          (1,1,'2024-11-05',8.0,'PR review + CI fixes'),
+          (2,1,'2024-11-04',6.0,'Database query optimisation'),
+          (2,2,'2024-11-05',2.0,'Final docs for completed project'),
+          (3,3,'2024-11-04',8.0,'Sprint planning session'),
+          (4,4,'2024-11-04',7.0,'Prospect calls DE region'),
+          (5,5,'2024-11-05',4.0,'Redesign onboarding deck'),
+          (6,6,'2024-11-04',8.0,'Automation script QA'),
+          (7,1,'2024-11-04',7.0,'Kubernetes cluster upgrade'),
+          (8,6,'2024-11-05',5.5,'Forecast model review'),
+          (9,3,'2024-11-04',8.0,'Wireframes for new dashboard'),
+          (10,4,'2024-11-05',6.5,'CRM pipeline update');
+        END
         GO
         SELECT 'departments' AS tbl, COUNT(*) AS n FROM departments
         UNION ALL SELECT 'employees',  COUNT(*) FROM employees
@@ -253,8 +262,9 @@ services:
         GO
         ENDSQL
         echo "Running mssql-2 seed..."
-        /opt/mssql-tools18/bin/sqlcmd -S mssql-2 -U sa -P "Test1234!" -No -i /tmp/seed.sql
+        /opt/mssql-tools18/bin/sqlcmd -S mssql-2 -U sa -P "Test1234!" -No -i /tmp/seed.sql || exit 1
         echo "mssql-2 seed done."
+        exit 0
 
   # ── Elasticsearch 1 ─────────────────────────────────────────
   elastic-1:
@@ -281,16 +291,22 @@ services:
     image: curlimages/curl:latest
     container_name: elastic-1-seed
     restart: "no"
+    init: true
     depends_on:
       elastic-1:
         condition: service_healthy
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        set -e
         ES=http://elastic-1:9200
         echo "Seeding elastic-1..."
 
-        curl -sf -X PUT "$ES/categories" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"id":{"type":"integer"},"name":{"type":"keyword"},"description":{"type":"text"},"parent_id":{"type":"integer"}}}}'
+        # Idempotent: only create index if it does not exist
+        curl -sf -o /dev/null "$ES/categories" 2>/dev/null || \
+        curl -sf -X PUT "$ES/categories" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"id":{"type":"integer"},"name":{"type":"keyword"},"description":{"type":"text"},"parent_id":{"type":"integer"}}}}' || exit 1
+
+        curl -sf "$ES/categories/_count" | grep -q '"count":5' 2>/dev/null || \
         curl -sf -X POST "$ES/categories/_bulk" -H 'Content-Type: application/json' -d '
         {"index":{"_id":"1"}}
         {"id":1,"name":"Electronics","description":"Electronic devices and accessories","parent_id":null}
@@ -302,9 +318,12 @@ services:
         {"id":4,"name":"Audio","description":"Headphones speakers and microphones","parent_id":1}
         {"index":{"_id":"5"}}
         {"id":5,"name":"Input Devices","description":"Keyboards mice and pointing devices","parent_id":1}
-        '
+        ' || exit 1
 
-        curl -sf -X PUT "$ES/products" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"product_id":{"type":"integer"},"name":{"type":"text","fields":{"raw":{"type":"keyword"}}},"category_id":{"type":"integer"},"category":{"type":"keyword"},"tags":{"type":"keyword"},"description":{"type":"text"},"price":{"type":"double"},"rating_avg":{"type":"float"},"review_count":{"type":"integer"},"in_stock":{"type":"boolean"}}}}'
+        curl -sf -o /dev/null "$ES/products" 2>/dev/null || \
+        curl -sf -X PUT "$ES/products" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"product_id":{"type":"integer"},"name":{"type":"text","fields":{"raw":{"type":"keyword"}}},"category_id":{"type":"integer"},"category":{"type":"keyword"},"tags":{"type":"keyword"},"description":{"type":"text"},"price":{"type":"double"},"rating_avg":{"type":"float"},"review_count":{"type":"integer"},"in_stock":{"type":"boolean"}}}}' || exit 1
+
+        curl -sf "$ES/products/_count" | grep -q '"count":10' 2>/dev/null || \
         curl -sf -X POST "$ES/products/_bulk" -H 'Content-Type: application/json' -d '
         {"index":{"_id":"1"}}
         {"product_id":1,"name":"Wireless Keyboard","category":"Electronics","category_id":5,"tags":["keyboard","wireless"],"description":"Slim wireless keyboard with 2.4GHz dongle.","price":79.99,"rating_avg":4.5,"review_count":38,"in_stock":true}
@@ -326,9 +345,12 @@ services:
         {"product_id":9,"name":"Laptop Stand","category":"Office","category_id":2,"tags":["stand","laptop"],"description":"Aluminium adjustable laptop stand.","price":34.99,"rating_avg":4.6,"review_count":18,"in_stock":true}
         {"index":{"_id":"10"}}
         {"product_id":10,"name":"Cable Management Box","category":"Office","category_id":2,"tags":["cable","organiser"],"description":"Lidded cable management box.","price":19.99,"rating_avg":4.2,"review_count":12,"in_stock":true}
-        '
+        ' || exit 1
 
-        curl -sf -X PUT "$ES/reviews" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"product_id":{"type":"integer"},"customer_id":{"type":"integer"},"rating":{"type":"integer"},"title":{"type":"text"},"body":{"type":"text"},"helpful_votes":{"type":"integer"},"reviewed_at":{"type":"date"}}}}'
+        curl -sf -o /dev/null "$ES/reviews" 2>/dev/null || \
+        curl -sf -X PUT "$ES/reviews" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"product_id":{"type":"integer"},"customer_id":{"type":"integer"},"rating":{"type":"integer"},"title":{"type":"text"},"body":{"type":"text"},"helpful_votes":{"type":"integer"},"reviewed_at":{"type":"date"}}}}' || exit 1
+
+        curl -sf "$ES/reviews/_count" | grep -q '"count":10' 2>/dev/null || \
         curl -sf -X POST "$ES/reviews/_bulk" -H 'Content-Type: application/json' -d '
         {"index":{}}
         {"product_id":1,"customer_id":1,"rating":5,"title":"Great everyday keyboard","body":"Typing feel is excellent battery life lives up to claims.","helpful_votes":12,"reviewed_at":"2024-09-01"}
@@ -350,10 +372,11 @@ services:
         {"product_id":8,"customer_id":7,"rating":4,"title":"Elegant addition to the desk","body":"Even illumination no flicker. Cable could be longer.","helpful_votes":7,"reviewed_at":"2024-09-18"}
         {"index":{}}
         {"product_id":9,"customer_id":8,"rating":5,"title":"Exactly what I needed","body":"Solid aluminium no wobble. My posture improved immediately.","helpful_votes":11,"reviewed_at":"2024-10-20"}
-        '
+        ' || exit 1
 
         echo "elastic-1 seed done."
         curl -s "$ES/_cat/indices?v&h=index,docs.count"
+        exit 0
 
   # ── Elasticsearch 2 ─────────────────────────────────────────
   elastic-2:
@@ -381,16 +404,21 @@ services:
     image: curlimages/curl:latest
     container_name: elastic-2-seed
     restart: "no"
+    init: true
     depends_on:
       elastic-2:
         condition: service_healthy
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
+        set -e
         ES=http://elastic-2:9200
         echo "Seeding elastic-2..."
 
-        curl -sf -X PUT "$ES/logs" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"level":{"type":"keyword"},"service":{"type":"keyword"},"employee_id":{"type":"integer"},"message":{"type":"text"},"duration_ms":{"type":"integer"},"trace_id":{"type":"keyword"}}}}'
+        curl -sf -o /dev/null "$ES/logs" 2>/dev/null || \
+        curl -sf -X PUT "$ES/logs" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"level":{"type":"keyword"},"service":{"type":"keyword"},"employee_id":{"type":"integer"},"message":{"type":"text"},"duration_ms":{"type":"integer"},"trace_id":{"type":"keyword"}}}}' || exit 1
+
+        curl -sf "$ES/logs/_count" | grep -q '"count":12' 2>/dev/null || \
         curl -sf -X POST "$ES/logs/_bulk" -H 'Content-Type: application/json' -d '
         {"index":{}}
         {"timestamp":"2024-11-04T08:01:00Z","level":"INFO","service":"auth-service","employee_id":1,"message":"User login successful","duration_ms":45,"trace_id":"a1b2c3d4"}
@@ -416,9 +444,12 @@ services:
         {"timestamp":"2024-11-04T15:50:00Z","level":"INFO","service":"design-service","employee_id":9,"message":"Asset bundle uploaded to CDN","duration_ms":720,"trace_id":"e5f6a1c1"}
         {"index":{}}
         {"timestamp":"2024-11-04T16:40:00Z","level":"INFO","service":"crm-service","employee_id":10,"message":"Lead converted to opportunity","duration_ms":135,"trace_id":"f6a1b2d2"}
-        '
+        ' || exit 1
 
-        curl -sf -X PUT "$ES/events" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"event_type":{"type":"keyword"},"customer_id":{"type":"integer"},"session_id":{"type":"keyword"},"product_id":{"type":"integer"},"page":{"type":"keyword"}}}}'
+        curl -sf -o /dev/null "$ES/events" 2>/dev/null || \
+        curl -sf -X PUT "$ES/events" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"event_type":{"type":"keyword"},"customer_id":{"type":"integer"},"session_id":{"type":"keyword"},"product_id":{"type":"integer"},"page":{"type":"keyword"}}}}' || exit 1
+
+        curl -sf "$ES/events/_count" | grep -q '"count":13' 2>/dev/null || \
         curl -sf -X POST "$ES/events/_bulk" -H 'Content-Type: application/json' -d '
         {"index":{}}
         {"timestamp":"2024-11-04T07:45:00Z","event_type":"page_view","customer_id":1,"session_id":"sess-001","product_id":null,"page":"/home"}
@@ -446,9 +477,12 @@ services:
         {"timestamp":"2024-11-04T14:00:00Z","event_type":"product_view","customer_id":4,"session_id":"sess-004","product_id":6,"page":"/products/6"}
         {"index":{}}
         {"timestamp":"2024-11-04T14:02:45Z","event_type":"purchase","customer_id":4,"session_id":"sess-004","product_id":6,"page":"/checkout"}
-        '
+        ' || exit 1
 
-        curl -sf -X PUT "$ES/metrics" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"service":{"type":"keyword"},"metric":{"type":"keyword"},"value":{"type":"double"},"unit":{"type":"keyword"}}}}'
+        curl -sf -o /dev/null "$ES/metrics" 2>/dev/null || \
+        curl -sf -X PUT "$ES/metrics" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"service":{"type":"keyword"},"metric":{"type":"keyword"},"value":{"type":"double"},"unit":{"type":"keyword"}}}}' || exit 1
+
+        curl -sf "$ES/metrics/_count" | grep -q '"count":8' 2>/dev/null || \
         curl -sf -X POST "$ES/metrics/_bulk" -H 'Content-Type: application/json' -d '
         {"index":{}}
         {"timestamp":"2024-11-04T08:00:00Z","service":"api-gateway","metric":"requests_per_min","value":420,"unit":"rpm"}
@@ -466,10 +500,11 @@ services:
         {"timestamp":"2024-11-04T12:00:00Z","service":"auth-service","metric":"logins_per_hour","value":210,"unit":"count"}
         {"index":{}}
         {"timestamp":"2024-11-04T13:00:00Z","service":"report-service","metric":"reports_generated","value":5,"unit":"count"}
-        '
+        ' || exit 1
 
         echo "elastic-2 seed done."
         curl -s "$ES/_cat/indices?v&h=index,docs.count"
+        exit 0
 
 volumes:
   mssql1-data:
