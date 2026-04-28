@@ -144,7 +144,7 @@ services:
     container_name: mssql-2
     restart: unless-stopped
     ports:
-      - "1434:1433"
+      - "12433:1433"
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "Test1234!"
@@ -267,6 +267,7 @@ services:
         exit 0
 
   # ── Elasticsearch 1 ─────────────────────────────────────────
+  # ── Elasticsearch 1 ─────────────────────────────────────────
   elastic-1:
     image: docker.elastic.co/elasticsearch/elasticsearch:8.13.4
     container_name: elastic-1
@@ -302,9 +303,15 @@ services:
         ES=http://elastic-1:9200
         echo "Seeding elastic-1..."
 
-        # Idempotent: only create index if it does not exist
+        # ── categories ──────────────────────────────────────────
         curl -sf -o /dev/null "$ES/categories" 2>/dev/null || \
-        curl -sf -X PUT "$ES/categories" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"id":{"type":"integer"},"name":{"type":"keyword"},"description":{"type":"text"},"parent_id":{"type":"integer"}}}}' || exit 1
+        curl -sf -X PUT "$ES/categories" -H 'Content-Type: application/json' -d '{
+          "mappings":{"properties":{
+            "id":{"type":"integer"},
+            "name":{"type":"keyword"},
+            "description":{"type":"text"},
+            "parent_id":{"type":"integer"}
+          }}}' || exit 1
 
         curl -sf "$ES/categories/_count" | grep -q '"count":5' 2>/dev/null || \
         curl -sf -X POST "$ES/categories/_bulk" -H 'Content-Type: application/json' -d '
@@ -320,8 +327,22 @@ services:
         {"id":5,"name":"Input Devices","description":"Keyboards mice and pointing devices","parent_id":1}
         ' || exit 1
 
+        # ── products ─────────────────────────────────────────────
+        # product_id values MUST match salesdb.dbo.products.id (1-10)
         curl -sf -o /dev/null "$ES/products" 2>/dev/null || \
-        curl -sf -X PUT "$ES/products" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"product_id":{"type":"integer"},"name":{"type":"text","fields":{"raw":{"type":"keyword"}}},"category_id":{"type":"integer"},"category":{"type":"keyword"},"tags":{"type":"keyword"},"description":{"type":"text"},"price":{"type":"double"},"rating_avg":{"type":"float"},"review_count":{"type":"integer"},"in_stock":{"type":"boolean"}}}}' || exit 1
+        curl -sf -X PUT "$ES/products" -H 'Content-Type: application/json' -d '{
+          "mappings":{"properties":{
+            "product_id":{"type":"integer"},
+            "name":{"type":"text","fields":{"raw":{"type":"keyword"}}},
+            "category_id":{"type":"integer"},
+            "category":{"type":"keyword"},
+            "tags":{"type":"keyword"},
+            "description":{"type":"text"},
+            "price":{"type":"double"},
+            "rating_avg":{"type":"float"},
+            "review_count":{"type":"integer"},
+            "in_stock":{"type":"boolean"}
+          }}}' || exit 1
 
         curl -sf "$ES/products/_count" | grep -q '"count":10' 2>/dev/null || \
         curl -sf -X POST "$ES/products/_bulk" -H 'Content-Type: application/json' -d '
@@ -347,10 +368,22 @@ services:
         {"product_id":10,"name":"Cable Management Box","category":"Office","category_id":2,"tags":["cable","organiser"],"description":"Lidded cable management box.","price":19.99,"rating_avg":4.2,"review_count":12,"in_stock":true}
         ' || exit 1
 
+        # ── reviews ───────────────────────────────────────────────
+        # product_id → salesdb.dbo.products.id  (1-10)
+        # customer_id → salesdb.dbo.customers.id (1-8)
         curl -sf -o /dev/null "$ES/reviews" 2>/dev/null || \
-        curl -sf -X PUT "$ES/reviews" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"product_id":{"type":"integer"},"customer_id":{"type":"integer"},"rating":{"type":"integer"},"title":{"type":"text"},"body":{"type":"text"},"helpful_votes":{"type":"integer"},"reviewed_at":{"type":"date"}}}}' || exit 1
+        curl -sf -X PUT "$ES/reviews" -H 'Content-Type: application/json' -d '{
+          "mappings":{"properties":{
+            "product_id":{"type":"integer"},
+            "customer_id":{"type":"integer"},
+            "rating":{"type":"integer"},
+            "title":{"type":"text"},
+            "body":{"type":"text"},
+            "helpful_votes":{"type":"integer"},
+            "reviewed_at":{"type":"date"}
+          }}}' || exit 1
 
-        curl -sf "$ES/reviews/_count" | grep -q '"count":10' 2>/dev/null || \
+        curl -sf "$ES/reviews/_count" | grep -q '"count":15' 2>/dev/null || \
         curl -sf -X POST "$ES/reviews/_bulk" -H 'Content-Type: application/json' -d '
         {"index":{}}
         {"product_id":1,"customer_id":1,"rating":5,"title":"Great everyday keyboard","body":"Typing feel is excellent battery life lives up to claims.","helpful_votes":12,"reviewed_at":"2024-09-01"}
@@ -359,19 +392,29 @@ services:
         {"index":{}}
         {"product_id":2,"customer_id":2,"rating":4,"title":"Great hub small caveat","body":"HDMI output works perfectly. USB-A speeds top out at 400 MB/s.","helpful_votes":18,"reviewed_at":"2024-08-20"}
         {"index":{}}
+        {"product_id":2,"customer_id":5,"rating":5,"title":"Replaced my old dock","body":"Seven ports is more than enough for my setup.","helpful_votes":10,"reviewed_at":"2024-11-05"}
+        {"index":{}}
+        {"product_id":3,"customer_id":6,"rating":5,"title":"Legs feel much better","body":"Standing 4h per day now. Mat keeps its shape after 3 months.","helpful_votes":14,"reviewed_at":"2024-11-01"}
+        {"index":{}}
         {"product_id":4,"customer_id":2,"rating":5,"title":"Worth every krone","body":"Assembly took 30 min but the result is outstanding.","helpful_votes":24,"reviewed_at":"2024-07-15"}
         {"index":{}}
-        {"product_id":6,"customer_id":4,"rating":5,"title":"Best headphones I have owned","body":"ANC blocks open-plan office noise completely.","helpful_votes":31,"reviewed_at":"2024-09-25"}
-        {"index":{}}
-        {"product_id":7,"customer_id":3,"rating":5,"title":"Satisfying to type on","body":"Blue switches are loud but the feel is addictive.","helpful_votes":19,"reviewed_at":"2024-10-01"}
+        {"product_id":4,"customer_id":7,"rating":4,"title":"Very comfortable","body":"Lumbar support is a game changer for long work days.","helpful_votes":16,"reviewed_at":"2024-08-30"}
         {"index":{}}
         {"product_id":5,"customer_id":5,"rating":4,"title":"Sharp image software average","body":"4K quality is excellent. The companion app crashes occasionally.","helpful_votes":9,"reviewed_at":"2024-08-05"}
         {"index":{}}
-        {"product_id":3,"customer_id":6,"rating":5,"title":"Legs feel much better","body":"Standing 4h per day now. Mat keeps its shape after 3 months.","helpful_votes":14,"reviewed_at":"2024-11-01"}
+        {"product_id":5,"customer_id":4,"rating":3,"title":"Good image but overheats","body":"Gets warm after 2h of continuous use. Quality otherwise fine.","helpful_votes":6,"reviewed_at":"2024-09-12"}
+        {"index":{}}
+        {"product_id":6,"customer_id":4,"rating":5,"title":"Best headphones I have owned","body":"ANC blocks open-plan office noise completely.","helpful_votes":31,"reviewed_at":"2024-09-25"}
+        {"index":{}}
+        {"product_id":6,"customer_id":8,"rating":5,"title":"Long flight essential","body":"Used on three transatlantic flights. Noise cancelling is outstanding.","helpful_votes":22,"reviewed_at":"2024-10-15"}
+        {"index":{}}
+        {"product_id":7,"customer_id":3,"rating":5,"title":"Satisfying to type on","body":"Blue switches are loud but the feel is addictive.","helpful_votes":19,"reviewed_at":"2024-10-01"}
         {"index":{}}
         {"product_id":8,"customer_id":7,"rating":4,"title":"Elegant addition to the desk","body":"Even illumination no flicker. Cable could be longer.","helpful_votes":7,"reviewed_at":"2024-09-18"}
         {"index":{}}
         {"product_id":9,"customer_id":8,"rating":5,"title":"Exactly what I needed","body":"Solid aluminium no wobble. My posture improved immediately.","helpful_votes":11,"reviewed_at":"2024-10-20"}
+        {"index":{}}
+        {"product_id":10,"customer_id":1,"rating":4,"title":"Tidied my desk overnight","body":"Fits all power bricks with room to spare. Lid stays shut.","helpful_votes":8,"reviewed_at":"2024-11-10"}
         ' || exit 1
 
         echo "elastic-1 seed done."
@@ -413,93 +456,159 @@ services:
       - |
         set -e
         ES=http://elastic-2:9200
-        echo "Seeding elastic-2..."
+        echo "Resetting elastic-2..."
 
-        curl -sf -o /dev/null "$ES/logs" 2>/dev/null || \
-        curl -sf -X PUT "$ES/logs" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"level":{"type":"keyword"},"service":{"type":"keyword"},"employee_id":{"type":"integer"},"message":{"type":"text"},"duration_ms":{"type":"integer"},"trace_id":{"type":"keyword"}}}}' || exit 1
+        curl -sf -X DELETE "$ES/logs"    || true
+        curl -sf -X DELETE "$ES/events"  || true
+        curl -sf -X DELETE "$ES/metrics" || true
 
-        curl -sf "$ES/logs/_count" | grep -q '"count":12' 2>/dev/null || \
+        # ── logs ──────────────────────────────────────────────────
+        # employee_id → hrdb.dbo.employees.id (1-8)
+        # product_id  → salesdb.dbo.products.id (1-10, nullable)
+        curl -sf -X PUT "$ES/logs" -H 'Content-Type: application/json' -d '{
+          "mappings":{"properties":{
+            "timestamp":{"type":"date"},
+            "level":{"type":"keyword"},
+            "service":{"type":"keyword"},
+            "employee_id":{"type":"integer"},
+            "product_id":{"type":"integer"},
+            "message":{"type":"text"},
+            "duration_ms":{"type":"integer"},
+            "trace_id":{"type":"keyword"}
+          }}}' || exit 1
+
         curl -sf -X POST "$ES/logs/_bulk" -H 'Content-Type: application/json' -d '
         {"index":{}}
-        {"timestamp":"2024-11-04T08:01:00Z","level":"INFO","service":"auth-service","employee_id":1,"message":"User login successful","duration_ms":45,"trace_id":"a1b2c3d4"}
+        {"timestamp":"2024-11-01T08:12:00Z","level":"INFO","service":"order-service","employee_id":1,"product_id":1,"message":"Order created for Wireless Keyboard","duration_ms":45,"trace_id":"abc-001"}
         {"index":{}}
-        {"timestamp":"2024-11-04T09:15:00Z","level":"INFO","service":"api-gateway","employee_id":2,"message":"GET /products returned 200","duration_ms":120,"trace_id":"b2c3d4e5"}
+        {"timestamp":"2024-11-01T08:15:00Z","level":"INFO","service":"order-service","employee_id":1,"product_id":6,"message":"Order created for Noise-Cancelling Headphones","duration_ms":38,"trace_id":"abc-002"}
         {"index":{}}
-        {"timestamp":"2024-11-04T09:30:00Z","level":"WARN","service":"api-gateway","employee_id":2,"message":"Rate limit threshold at 80%","duration_ms":5,"trace_id":"c3d4e5f6"}
+        {"timestamp":"2024-11-01T09:00:00Z","level":"WARN","service":"inventory-service","employee_id":2,"product_id":5,"message":"Stock level below threshold for 4K Webcam","duration_ms":120,"trace_id":"abc-003"}
         {"index":{}}
-        {"timestamp":"2024-11-04T10:00:00Z","level":"ERROR","service":"order-service","employee_id":3,"message":"Payment gateway timeout after 30s","duration_ms":30000,"trace_id":"d4e5f6a1"}
+        {"timestamp":"2024-11-01T09:30:00Z","level":"ERROR","service":"payment-service","employee_id":2,"product_id":null,"message":"Payment gateway timeout after 3 retries","duration_ms":3001,"trace_id":"abc-004"}
         {"index":{}}
-        {"timestamp":"2024-11-04T10:45:00Z","level":"INFO","service":"order-service","employee_id":3,"message":"Order 1042 status updated to shipped","duration_ms":88,"trace_id":"e5f6a1b2"}
+        {"timestamp":"2024-11-01T10:05:00Z","level":"INFO","service":"shipping-service","employee_id":3,"product_id":4,"message":"Shipment dispatched for Ergonomic Chair","duration_ms":60,"trace_id":"abc-005"}
         {"index":{}}
-        {"timestamp":"2024-11-04T11:20:00Z","level":"DEBUG","service":"search-service","employee_id":4,"message":"Full-text query executed 34 hits","duration_ms":62,"trace_id":"f6a1b2c3"}
+        {"timestamp":"2024-11-01T10:20:00Z","level":"INFO","service":"order-service","employee_id":4,"product_id":7,"message":"Order created for Mechanical Keyboard","duration_ms":41,"trace_id":"abc-006"}
         {"index":{}}
-        {"timestamp":"2024-11-04T12:05:00Z","level":"INFO","service":"auth-service","employee_id":5,"message":"Password reset email sent","duration_ms":310,"trace_id":"a1b2c3e7"}
+        {"timestamp":"2024-11-01T11:00:00Z","level":"WARN","service":"auth-service","employee_id":4,"product_id":null,"message":"Failed login attempt from unknown IP","duration_ms":200,"trace_id":"abc-007"}
         {"index":{}}
-        {"timestamp":"2024-11-04T13:00:00Z","level":"INFO","service":"report-service","employee_id":6,"message":"Monthly finance report generated","duration_ms":1850,"trace_id":"b2c3d4f8"}
+        {"timestamp":"2024-11-01T11:45:00Z","level":"INFO","service":"inventory-service","employee_id":5,"product_id":9,"message":"Stock replenished for Laptop Stand","duration_ms":55,"trace_id":"abc-008"}
         {"index":{}}
-        {"timestamp":"2024-11-04T14:30:00Z","level":"WARN","service":"deploy-service","employee_id":7,"message":"Kubernetes pod restart detected","duration_ms":200,"trace_id":"c3d4e5a9"}
+        {"timestamp":"2024-11-01T12:10:00Z","level":"ERROR","service":"order-service","employee_id":5,"product_id":3,"message":"Order failed: address validation error for Standing Desk Mat","duration_ms":980,"trace_id":"abc-009"}
         {"index":{}}
-        {"timestamp":"2024-11-04T15:10:00Z","level":"ERROR","service":"data-pipeline","employee_id":8,"message":"ETL job failed null value in non-nullable column","duration_ms":4400,"trace_id":"d4e5f6b0"}
+        {"timestamp":"2024-11-01T13:00:00Z","level":"INFO","service":"shipping-service","employee_id":6,"product_id":2,"message":"Shipment dispatched for USB-C Hub 7-port","duration_ms":52,"trace_id":"abc-010"}
         {"index":{}}
-        {"timestamp":"2024-11-04T15:50:00Z","level":"INFO","service":"design-service","employee_id":9,"message":"Asset bundle uploaded to CDN","duration_ms":720,"trace_id":"e5f6a1c1"}
+        {"timestamp":"2024-11-01T13:30:00Z","level":"INFO","service":"order-service","employee_id":6,"product_id":8,"message":"Order created for Monitor Light Bar","duration_ms":44,"trace_id":"abc-011"}
         {"index":{}}
-        {"timestamp":"2024-11-04T16:40:00Z","level":"INFO","service":"crm-service","employee_id":10,"message":"Lead converted to opportunity","duration_ms":135,"trace_id":"f6a1b2d2"}
+        {"timestamp":"2024-11-01T14:00:00Z","level":"WARN","service":"payment-service","employee_id":7,"product_id":null,"message":"Unusual transaction volume detected","duration_ms":310,"trace_id":"abc-012"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T14:30:00Z","level":"INFO","service":"inventory-service","employee_id":7,"product_id":10,"message":"Stock level OK for Cable Management Box","duration_ms":30,"trace_id":"abc-013"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T15:00:00Z","level":"ERROR","service":"auth-service","employee_id":8,"product_id":null,"message":"Session token expired mid-checkout","duration_ms":0,"trace_id":"abc-014"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T15:45:00Z","level":"INFO","service":"order-service","employee_id":8,"product_id":6,"message":"Order created for Noise-Cancelling Headphones","duration_ms":39,"trace_id":"abc-015"}
         ' || exit 1
 
-        curl -sf -o /dev/null "$ES/events" 2>/dev/null || \
-        curl -sf -X PUT "$ES/events" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"event_type":{"type":"keyword"},"customer_id":{"type":"integer"},"session_id":{"type":"keyword"},"product_id":{"type":"integer"},"page":{"type":"keyword"}}}}' || exit 1
+        # ── events ────────────────────────────────────────────────
+        # customer_id → salesdb.dbo.customers.id (1-8)
+        # product_id  → salesdb.dbo.products.id  (1-10)
+        curl -sf -X PUT "$ES/events" -H 'Content-Type: application/json' -d '{
+          "mappings":{"properties":{
+            "timestamp":{"type":"date"},
+            "event_type":{"type":"keyword"},
+            "customer_id":{"type":"integer"},
+            "session_id":{"type":"keyword"},
+            "product_id":{"type":"integer"},
+            "page":{"type":"keyword"}
+          }}}' || exit 1
 
-        curl -sf "$ES/events/_count" | grep -q '"count":13' 2>/dev/null || \
         curl -sf -X POST "$ES/events/_bulk" -H 'Content-Type: application/json' -d '
         {"index":{}}
-        {"timestamp":"2024-11-04T07:45:00Z","event_type":"page_view","customer_id":1,"session_id":"sess-001","product_id":null,"page":"/home"}
+        {"timestamp":"2024-11-01T08:00:00Z","event_type":"page_view","customer_id":1,"session_id":"sess-101","product_id":null,"page":"home"}
         {"index":{}}
-        {"timestamp":"2024-11-04T07:46:10Z","event_type":"product_view","customer_id":1,"session_id":"sess-001","product_id":1,"page":"/products/1"}
+        {"timestamp":"2024-11-01T08:02:00Z","event_type":"product_view","customer_id":1,"session_id":"sess-101","product_id":1,"page":"product"}
         {"index":{}}
-        {"timestamp":"2024-11-04T07:47:30Z","event_type":"add_to_cart","customer_id":1,"session_id":"sess-001","product_id":1,"page":"/products/1"}
+        {"timestamp":"2024-11-01T08:05:00Z","event_type":"add_to_cart","customer_id":1,"session_id":"sess-101","product_id":1,"page":"product"}
         {"index":{}}
-        {"timestamp":"2024-11-04T07:50:00Z","event_type":"purchase","customer_id":1,"session_id":"sess-001","product_id":1,"page":"/checkout"}
+        {"timestamp":"2024-11-01T08:08:00Z","event_type":"purchase","customer_id":1,"session_id":"sess-101","product_id":1,"page":"checkout"}
         {"index":{}}
-        {"timestamp":"2024-11-04T09:12:00Z","event_type":"page_view","customer_id":2,"session_id":"sess-002","product_id":null,"page":"/home"}
+        {"timestamp":"2024-11-01T09:10:00Z","event_type":"page_view","customer_id":2,"session_id":"sess-102","product_id":null,"page":"home"}
         {"index":{}}
-        {"timestamp":"2024-11-04T09:13:45Z","event_type":"product_view","customer_id":2,"session_id":"sess-002","product_id":4,"page":"/products/4"}
+        {"timestamp":"2024-11-01T09:12:00Z","event_type":"product_view","customer_id":2,"session_id":"sess-102","product_id":4,"page":"product"}
         {"index":{}}
-        {"timestamp":"2024-11-04T09:16:00Z","event_type":"purchase","customer_id":2,"session_id":"sess-002","product_id":4,"page":"/checkout"}
+        {"timestamp":"2024-11-01T09:18:00Z","event_type":"add_to_cart","customer_id":2,"session_id":"sess-102","product_id":4,"page":"product"}
         {"index":{}}
-        {"timestamp":"2024-11-04T11:05:00Z","event_type":"search","customer_id":3,"session_id":"sess-003","product_id":null,"page":"/search"}
+        {"timestamp":"2024-11-01T09:25:00Z","event_type":"purchase","customer_id":2,"session_id":"sess-102","product_id":4,"page":"checkout"}
         {"index":{}}
-        {"timestamp":"2024-11-04T11:07:20Z","event_type":"product_view","customer_id":3,"session_id":"sess-003","product_id":7,"page":"/products/7"}
+        {"timestamp":"2024-11-01T10:00:00Z","event_type":"product_view","customer_id":3,"session_id":"sess-103","product_id":7,"page":"product"}
         {"index":{}}
-        {"timestamp":"2024-11-04T11:09:00Z","event_type":"add_to_cart","customer_id":3,"session_id":"sess-003","product_id":7,"page":"/products/7"}
+        {"timestamp":"2024-11-01T10:05:00Z","event_type":"add_to_cart","customer_id":3,"session_id":"sess-103","product_id":7,"page":"product"}
         {"index":{}}
-        {"timestamp":"2024-11-04T11:11:30Z","event_type":"purchase","customer_id":3,"session_id":"sess-003","product_id":7,"page":"/checkout"}
+        {"timestamp":"2024-11-01T10:10:00Z","event_type":"purchase","customer_id":3,"session_id":"sess-103","product_id":7,"page":"checkout"}
         {"index":{}}
-        {"timestamp":"2024-11-04T14:00:00Z","event_type":"product_view","customer_id":4,"session_id":"sess-004","product_id":6,"page":"/products/6"}
+        {"timestamp":"2024-11-01T11:00:00Z","event_type":"product_view","customer_id":4,"session_id":"sess-104","product_id":6,"page":"product"}
         {"index":{}}
-        {"timestamp":"2024-11-04T14:02:45Z","event_type":"purchase","customer_id":4,"session_id":"sess-004","product_id":6,"page":"/checkout"}
+        {"timestamp":"2024-11-01T11:08:00Z","event_type":"purchase","customer_id":4,"session_id":"sess-104","product_id":6,"page":"checkout"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T12:00:00Z","event_type":"product_view","customer_id":5,"session_id":"sess-105","product_id":9,"page":"product"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T12:05:00Z","event_type":"add_to_cart","customer_id":5,"session_id":"sess-105","product_id":9,"page":"product"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T12:15:00Z","event_type":"product_view","customer_id":6,"session_id":"sess-106","product_id":3,"page":"product"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T12:20:00Z","event_type":"purchase","customer_id":6,"session_id":"sess-106","product_id":3,"page":"checkout"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T13:00:00Z","event_type":"product_view","customer_id":7,"session_id":"sess-107","product_id":8,"page":"product"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T13:05:00Z","event_type":"add_to_cart","customer_id":7,"session_id":"sess-107","product_id":8,"page":"product"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T14:00:00Z","event_type":"product_view","customer_id":8,"session_id":"sess-108","product_id":6,"page":"product"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T14:10:00Z","event_type":"purchase","customer_id":8,"session_id":"sess-108","product_id":6,"page":"checkout"}
         ' || exit 1
 
-        curl -sf -o /dev/null "$ES/metrics" 2>/dev/null || \
-        curl -sf -X PUT "$ES/metrics" -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"timestamp":{"type":"date"},"service":{"type":"keyword"},"metric":{"type":"keyword"},"value":{"type":"double"},"unit":{"type":"keyword"}}}}' || exit 1
+        # ── metrics ───────────────────────────────────────────────
+        curl -sf -X PUT "$ES/metrics" -H 'Content-Type: application/json' -d '{
+          "mappings":{"properties":{
+            "timestamp":{"type":"date"},
+            "service":{"type":"keyword"},
+            "metric":{"type":"keyword"},
+            "value":{"type":"double"},
+            "unit":{"type":"keyword"}
+          }}}' || exit 1
 
-        curl -sf "$ES/metrics/_count" | grep -q '"count":8' 2>/dev/null || \
         curl -sf -X POST "$ES/metrics/_bulk" -H 'Content-Type: application/json' -d '
         {"index":{}}
-        {"timestamp":"2024-11-04T08:00:00Z","service":"api-gateway","metric":"requests_per_min","value":420,"unit":"rpm"}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"order-service","metric":"request_rate","value":42.5,"unit":"req/s"}
         {"index":{}}
-        {"timestamp":"2024-11-04T08:00:00Z","service":"api-gateway","metric":"error_rate","value":0.8,"unit":"percent"}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"order-service","metric":"error_rate","value":0.8,"unit":"%"}
         {"index":{}}
-        {"timestamp":"2024-11-04T09:00:00Z","service":"api-gateway","metric":"requests_per_min","value":680,"unit":"rpm"}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"order-service","metric":"p99_latency","value":320,"unit":"ms"}
         {"index":{}}
-        {"timestamp":"2024-11-04T10:00:00Z","service":"order-service","metric":"avg_latency_ms","value":185,"unit":"ms"}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"payment-service","metric":"request_rate","value":18.2,"unit":"req/s"}
         {"index":{}}
-        {"timestamp":"2024-11-04T10:00:00Z","service":"order-service","metric":"orders_per_hour","value":34,"unit":"count"}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"payment-service","metric":"error_rate","value":2.1,"unit":"%"}
         {"index":{}}
-        {"timestamp":"2024-11-04T11:00:00Z","service":"search-service","metric":"queries_per_min","value":95,"unit":"qpm"}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"payment-service","metric":"p99_latency","value":1850,"unit":"ms"}
         {"index":{}}
-        {"timestamp":"2024-11-04T12:00:00Z","service":"auth-service","metric":"logins_per_hour","value":210,"unit":"count"}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"inventory-service","metric":"request_rate","value":9.1,"unit":"req/s"}
         {"index":{}}
-        {"timestamp":"2024-11-04T13:00:00Z","service":"report-service","metric":"reports_generated","value":5,"unit":"count"}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"inventory-service","metric":"error_rate","value":0.2,"unit":"%"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"inventory-service","metric":"p99_latency","value":95,"unit":"ms"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"shipping-service","metric":"request_rate","value":6.7,"unit":"req/s"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"shipping-service","metric":"error_rate","value":0.4,"unit":"%"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"shipping-service","metric":"p99_latency","value":210,"unit":"ms"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"auth-service","metric":"request_rate","value":55.0,"unit":"req/s"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"auth-service","metric":"error_rate","value":3.5,"unit":"%"}
+        {"index":{}}
+        {"timestamp":"2024-11-01T08:00:00Z","service":"auth-service","metric":"p99_latency","value":145,"unit":"ms"}
         ' || exit 1
 
         echo "elastic-2 seed done."
