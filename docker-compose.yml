@@ -301,11 +301,31 @@ services:
       - |
         set -e
         ES=http://elastic-1:9200
+
+        bulk_post() {
+          INDEX=$$1
+          FILE=$$2
+          STATUS=$$(curl -s -o /tmp/bulk_resp.json -w "%{http_code}" \
+            -X POST "$$ES/$$INDEX/_bulk" \
+            -H 'Content-Type: application/x-ndjson' \
+            --data-binary "@$$FILE")
+          if [ "$$STATUS" != "200" ]; then
+            echo "ERROR: $$INDEX bulk post returned HTTP $$STATUS"
+            cat /tmp/bulk_resp.json
+            exit 1
+          fi
+          if grep -q '"errors":true' /tmp/bulk_resp.json; then
+            echo "ERROR: $$INDEX bulk post reported errors"
+            cat /tmp/bulk_resp.json
+            exit 1
+          fi
+        }
+
         echo "Seeding elastic-1..."
 
         # ── categories ──────────────────────────────────────────
-        curl -sf -o /dev/null "$ES/categories" 2>/dev/null || \
-        curl -sf -X PUT "$ES/categories" -H 'Content-Type: application/json' -d '{
+        curl -sf -X DELETE "$$ES/categories" || true
+        curl -sf -X PUT "$$ES/categories" -H 'Content-Type: application/json' -d '{
           "mappings":{"properties":{
             "id":{"type":"integer"},
             "name":{"type":"keyword"},
@@ -313,8 +333,7 @@ services:
             "parent_id":{"type":"integer"}
           }}}' || exit 1
 
-        curl -sf "$ES/categories/_count" | grep -q '"count":5' 2>/dev/null || \
-        curl -sf -X POST "$ES/categories/_bulk" -H 'Content-Type: application/json' -d '
+        cat > /tmp/categories_bulk.ndjson <<'NDJSON'
         {"index":{"_id":"1"}}
         {"id":1,"name":"Electronics","description":"Electronic devices and accessories","parent_id":null}
         {"index":{"_id":"2"}}
@@ -325,12 +344,12 @@ services:
         {"id":4,"name":"Audio","description":"Headphones speakers and microphones","parent_id":1}
         {"index":{"_id":"5"}}
         {"id":5,"name":"Input Devices","description":"Keyboards mice and pointing devices","parent_id":1}
-        ' || exit 1
+        NDJSON
+        bulk_post "categories" "/tmp/categories_bulk.ndjson"
 
         # ── products ─────────────────────────────────────────────
-        # product_id values MUST match salesdb.dbo.products.id (1-10)
-        curl -sf -o /dev/null "$ES/products" 2>/dev/null || \
-        curl -sf -X PUT "$ES/products" -H 'Content-Type: application/json' -d '{
+        curl -sf -X DELETE "$$ES/products" || true
+        curl -sf -X PUT "$$ES/products" -H 'Content-Type: application/json' -d '{
           "mappings":{"properties":{
             "product_id":{"type":"integer"},
             "name":{"type":"text","fields":{"raw":{"type":"keyword"}}},
@@ -344,8 +363,7 @@ services:
             "in_stock":{"type":"boolean"}
           }}}' || exit 1
 
-        curl -sf "$ES/products/_count" | grep -q '"count":10' 2>/dev/null || \
-        curl -sf -X POST "$ES/products/_bulk" -H 'Content-Type: application/json' -d '
+        cat > /tmp/products_bulk.ndjson <<'NDJSON'
         {"index":{"_id":"1"}}
         {"product_id":1,"name":"Wireless Keyboard","category":"Electronics","category_id":5,"tags":["keyboard","wireless"],"description":"Slim wireless keyboard with 2.4GHz dongle.","price":79.99,"rating_avg":4.5,"review_count":38,"in_stock":true}
         {"index":{"_id":"2"}}
@@ -366,13 +384,12 @@ services:
         {"product_id":9,"name":"Laptop Stand","category":"Office","category_id":2,"tags":["stand","laptop"],"description":"Aluminium adjustable laptop stand.","price":34.99,"rating_avg":4.6,"review_count":18,"in_stock":true}
         {"index":{"_id":"10"}}
         {"product_id":10,"name":"Cable Management Box","category":"Office","category_id":2,"tags":["cable","organiser"],"description":"Lidded cable management box.","price":19.99,"rating_avg":4.2,"review_count":12,"in_stock":true}
-        ' || exit 1
+        NDJSON
+        bulk_post "products" "/tmp/products_bulk.ndjson"
 
         # ── reviews ───────────────────────────────────────────────
-        # product_id → salesdb.dbo.products.id  (1-10)
-        # customer_id → salesdb.dbo.customers.id (1-8)
-        curl -sf -o /dev/null "$ES/reviews" 2>/dev/null || \
-        curl -sf -X PUT "$ES/reviews" -H 'Content-Type: application/json' -d '{
+        curl -sf -X DELETE "$$ES/reviews" || true
+        curl -sf -X PUT "$$ES/reviews" -H 'Content-Type: application/json' -d '{
           "mappings":{"properties":{
             "product_id":{"type":"integer"},
             "customer_id":{"type":"integer"},
@@ -383,8 +400,7 @@ services:
             "reviewed_at":{"type":"date"}
           }}}' || exit 1
 
-        curl -sf "$ES/reviews/_count" | grep -q '"count":15' 2>/dev/null || \
-        curl -sf -X POST "$ES/reviews/_bulk" -H 'Content-Type: application/json' -d '
+        cat > /tmp/reviews_bulk.ndjson <<'NDJSON'
         {"index":{}}
         {"product_id":1,"customer_id":1,"rating":5,"title":"Great everyday keyboard","body":"Typing feel is excellent battery life lives up to claims.","helpful_votes":12,"reviewed_at":"2024-09-01"}
         {"index":{}}
@@ -415,11 +431,11 @@ services:
         {"product_id":9,"customer_id":8,"rating":5,"title":"Exactly what I needed","body":"Solid aluminium no wobble. My posture improved immediately.","helpful_votes":11,"reviewed_at":"2024-10-20"}
         {"index":{}}
         {"product_id":10,"customer_id":1,"rating":4,"title":"Tidied my desk overnight","body":"Fits all power bricks with room to spare. Lid stays shut.","helpful_votes":8,"reviewed_at":"2024-11-10"}
-        ' || exit 1
+        NDJSON
+        bulk_post "reviews" "/tmp/reviews_bulk.ndjson"
 
         echo "elastic-1 seed done."
-        curl -s "$ES/_cat/indices?v&h=index,docs.count"
-        exit 0
+        curl -s "$$ES/_cat/indices?v&h=index,docs.count"
 
   # ── Elasticsearch 2 ─────────────────────────────────────────
   elastic-2:
@@ -456,16 +472,33 @@ services:
       - |
         set -e
         ES=http://elastic-2:9200
-        echo "Resetting elastic-2..."
 
-        curl -sf -X DELETE "$ES/logs"    || true
-        curl -sf -X DELETE "$ES/events"  || true
-        curl -sf -X DELETE "$ES/metrics" || true
+        bulk_post() {
+          INDEX=$$1
+          FILE=$$2
+          STATUS=$$(curl -s -o /tmp/bulk_resp.json -w "%{http_code}" \
+            -X POST "$$ES/$$INDEX/_bulk" \
+            -H 'Content-Type: application/x-ndjson' \
+            --data-binary "@$$FILE")
+          if [ "$$STATUS" != "200" ]; then
+            echo "ERROR: $$INDEX bulk post returned HTTP $$STATUS"
+            cat /tmp/bulk_resp.json
+            exit 1
+          fi
+          if grep -q '"errors":true' /tmp/bulk_resp.json; then
+            echo "ERROR: $$INDEX bulk post reported errors"
+            cat /tmp/bulk_resp.json
+            exit 1
+          fi
+        }
+
+        echo "Resetting elastic-2..."
+        curl -sf -X DELETE "$$ES/logs"    || true
+        curl -sf -X DELETE "$$ES/events"  || true
+        curl -sf -X DELETE "$$ES/metrics" || true
 
         # ── logs ──────────────────────────────────────────────────
-        # employee_id → hrdb.dbo.employees.id (1-8)
-        # product_id  → salesdb.dbo.products.id (1-10, nullable)
-        curl -sf -X PUT "$ES/logs" -H 'Content-Type: application/json' -d '{
+        curl -sf -X PUT "$$ES/logs" -H 'Content-Type: application/json' -d '{
           "mappings":{"properties":{
             "timestamp":{"type":"date"},
             "level":{"type":"keyword"},
@@ -477,7 +510,7 @@ services:
             "trace_id":{"type":"keyword"}
           }}}' || exit 1
 
-        curl -sf -X POST "$ES/logs/_bulk" -H 'Content-Type: application/json' -d '
+        cat > /tmp/logs_bulk.ndjson <<'NDJSON'
         {"index":{}}
         {"timestamp":"2024-11-01T08:12:00Z","level":"INFO","service":"order-service","employee_id":1,"product_id":1,"message":"Order created for Wireless Keyboard","duration_ms":45,"trace_id":"abc-001"}
         {"index":{}}
@@ -508,12 +541,11 @@ services:
         {"timestamp":"2024-11-01T15:00:00Z","level":"ERROR","service":"auth-service","employee_id":8,"product_id":null,"message":"Session token expired mid-checkout","duration_ms":0,"trace_id":"abc-014"}
         {"index":{}}
         {"timestamp":"2024-11-01T15:45:00Z","level":"INFO","service":"order-service","employee_id":8,"product_id":6,"message":"Order created for Noise-Cancelling Headphones","duration_ms":39,"trace_id":"abc-015"}
-        ' || exit 1
+        NDJSON
+        bulk_post "logs" "/tmp/logs_bulk.ndjson"
 
         # ── events ────────────────────────────────────────────────
-        # customer_id → salesdb.dbo.customers.id (1-8)
-        # product_id  → salesdb.dbo.products.id  (1-10)
-        curl -sf -X PUT "$ES/events" -H 'Content-Type: application/json' -d '{
+        curl -sf -X PUT "$$ES/events" -H 'Content-Type: application/json' -d '{
           "mappings":{"properties":{
             "timestamp":{"type":"date"},
             "event_type":{"type":"keyword"},
@@ -523,7 +555,7 @@ services:
             "page":{"type":"keyword"}
           }}}' || exit 1
 
-        curl -sf -X POST "$ES/events/_bulk" -H 'Content-Type: application/json' -d '
+        cat > /tmp/events_bulk.ndjson <<'NDJSON'
         {"index":{}}
         {"timestamp":"2024-11-01T08:00:00Z","event_type":"page_view","customer_id":1,"session_id":"sess-101","product_id":null,"page":"home"}
         {"index":{}}
@@ -566,10 +598,11 @@ services:
         {"timestamp":"2024-11-01T14:00:00Z","event_type":"product_view","customer_id":8,"session_id":"sess-108","product_id":6,"page":"product"}
         {"index":{}}
         {"timestamp":"2024-11-01T14:10:00Z","event_type":"purchase","customer_id":8,"session_id":"sess-108","product_id":6,"page":"checkout"}
-        ' || exit 1
+        NDJSON
+        bulk_post "events" "/tmp/events_bulk.ndjson"
 
         # ── metrics ───────────────────────────────────────────────
-        curl -sf -X PUT "$ES/metrics" -H 'Content-Type: application/json' -d '{
+        curl -sf -X PUT "$$ES/metrics" -H 'Content-Type: application/json' -d '{
           "mappings":{"properties":{
             "timestamp":{"type":"date"},
             "service":{"type":"keyword"},
@@ -578,7 +611,7 @@ services:
             "unit":{"type":"keyword"}
           }}}' || exit 1
 
-        curl -sf -X POST "$ES/metrics/_bulk" -H 'Content-Type: application/json' -d '
+        cat > /tmp/metrics_bulk.ndjson <<'NDJSON'
         {"index":{}}
         {"timestamp":"2024-11-01T08:00:00Z","service":"order-service","metric":"request_rate","value":42.5,"unit":"req/s"}
         {"index":{}}
@@ -609,10 +642,11 @@ services:
         {"timestamp":"2024-11-01T08:00:00Z","service":"auth-service","metric":"error_rate","value":3.5,"unit":"%"}
         {"index":{}}
         {"timestamp":"2024-11-01T08:00:00Z","service":"auth-service","metric":"p99_latency","value":145,"unit":"ms"}
-        ' || exit 1
+        NDJSON
+        bulk_post "metrics" "/tmp/metrics_bulk.ndjson"
 
         echo "elastic-2 seed done."
-        curl -s "$ES/_cat/indices?v&h=index,docs.count"
+        curl -s "$$ES/_cat/indices?v&h=index,docs.count"
         exit 0
 
 volumes:
